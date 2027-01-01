@@ -180,7 +180,8 @@ def match_look(frames, first: bool, last: bool):
         color = float(np.clip((picture - picture_y[..., None]).std() / max(float((near - near_y[..., None]).std()), 1e-6), 0.7, 1))
         fixes.append((add, detail, color))
     start, out = (1 if first else 0), frames.copy()
-    for i in range(start, held):
+
+    def fix(i: int) -> None:
         w = (i - start) / max(1, held - 1 - start)
         add, detail, color = (a * (1 - w) + b * w for a, b in zip(fixes[0], fixes[-1]))
         frame = frames[i]
@@ -191,6 +192,11 @@ def match_look(frames, first: bool, last: bool):
         t = soft + (t - soft) * (detail + (1 - detail) * bright)
         fixed = np.clip(t[..., None] + (frame - y[..., None]) * (color + (1 - color) * bright)[..., None], 0, 1)
         out[i] = (fixed + frame) / 2 if last and i == held - 1 else fixed  # 這一格解碼時已經混進尾圖，只修一半
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(min(12, os.cpu_count() or 4)) as pool:  # 放大後的片有一百多格大圖，單執行緒要好幾分鐘
+        list(pool.map(fix, range(start, held)))
     return out
 
 
