@@ -36,7 +36,7 @@ def tokens_of(job: dict) -> float:
 def room(m: dict, job: dict) -> tuple[float, float]:
     """(記憶體放多少權重, 顯示記憶體算完一步還能放多少權重)，單位 GB。"""
     tokens, clips = tokens_of(job), job["variants"]
-    ram = float(min(MODEL_GB, max(8, int(m["ram_gb"] - 18 - (4 if clips > 1 else 0)))))  # 多支同時走，記憶體裡也要放每支的中間結果
+    ram = float(min(MODEL_GB, max(8, int(m["ram_gb"] - 18 - (7 if clips > 1 else 0)))))  # 多支同時走，記憶體裡還要放每支的中間結果；少留 4 GB 時 A100 只剩 0.8 GB 可用
     # 一步運算要用的顯示記憶體：單支是節點作者量的公式，多支是在 A100 上五支一起出量到的
     working = 3.5 + 0.21 * tokens if clips == 1 else 4.0 + 0.092 * tokens * clips
     spare = m["vram_gb"] - working - (4.5 if clips == 1 else 8) - (24 if m["shares_card"] else 0)  # 配置器的碎片、搬運中的權重，以及同時在卡上的助手

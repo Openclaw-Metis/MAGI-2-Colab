@@ -93,7 +93,6 @@ done = {row["name"] for row in map(json.loads, LOG.read_text().splitlines()) if 
 for name in [a for a in sys.argv[2:] if not a.startswith("--")]:
     if name in done:
         continue
-    known = {t["id"] for t in call("api/state")["takes"]}
     if POLITE:
         wait_for_quiet()
     read0, began, peak, stages = psutil.disk_io_counters().read_bytes, time.time(), [0, 0], []
@@ -106,15 +105,15 @@ for name in [a for a in sys.argv[2:] if not a.startswith("--")]:
             call(f"api/cancel/{mine}", {})  # 有人在排隊就先讓，等機器空下來再從頭跑
             print(name, "讓出", flush=True)
             wait_for_quiet()
-            known, began, stages = {t["id"] for t in call("api/state")["takes"]}, time.time(), []
+            began, stages = time.time(), []
             mine = call("api/render", TESTS[name]())["id"]
             continue
         peak = [max(peak[0], state["load"].get("vram") or 0), max(peak[1], state["load"].get("ram") or 0)]
         if job and (not stages or stages[-1][1:] != [job.get("stage"), job.get("step")]):
             stages.append([round(time.time() - began, 1), job.get("stage"), job.get("step")])
-        if not job and not state["queue"]:
+        if not any(j and j["id"] == mine for j in (job, *state["queue"])):  # 別人也可能同時在排片，只看自己這一支
             break
-    new = [t for t in state["takes"] if t["id"] not in known]
+    new = sorted((t for t in state["takes"] if t["id"].startswith(mine)), key=lambda t: t["id"])
     for i, take in enumerate(new):
         target = WORK / f"{name}{'' if i == 0 else f'_{i + 1}'}{Path(take['file']).suffix}"
         target.write_bytes(urllib.request.urlopen(API + "take/" + take["file"]).read())
