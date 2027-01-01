@@ -98,6 +98,8 @@ textarea::placeholder,input::placeholder{color:#6b7870}
 .caption b{color:#fff;font-weight:500}
 .caption .quiet{color:#9fd3b9}
 .caption .bad{color:#f5a08f}
+.caption .quiet:disabled{color:#7d8a83}
+.caption .why{color:#9aa8a0;margin-left:-10px}
 
 .strip{padding:8px 16px 4px}
 .strip-tools{display:flex;align-items:center;gap:6px;height:34px}

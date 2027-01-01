@@ -309,7 +309,7 @@ function drawScreen() {
       else { const v = el("video", { src: `take/${watching.file}`, playsInline: true, loop: true }); v.ontimeupdate = () => { S.time = v.currentTime; moveHead(); }; v.onplay = v.onpause = () => { $("play").textContent = v.paused ? "▶" : "❚❚"; }; screen.replaceChildren(v); v.play().catch(() => {}); filmstrip(watching); }
     }
     const t = watching;
-    cap.replaceChildren(el("b", { textContent: `${t.width}×${t.height}` }), ...[`種子 ${t.seed}`, `${t.steps} 步`, `出片花了 ${mins(t.spent)}`].map((x) => el("span", { textContent: x })), el("span", { className: "spacer" }), ...(t.still ? useStill(t) : t.clip && t.fps === 12.5 ? [el("button", { className: "quiet", textContent: `放大到 ${BIG[t.shape][t.quality]}`, title: "MAGI-2 自家的放大模型，格數也會加倍成 25 格，聲音不變。實驗功能", onclick: () => post(`api/take/${t.id}/enlarge`).then(() => { showTake(null); toast("排進去放大了"); tick(); }).catch(() => {}) })] : []),
+    cap.replaceChildren(el("b", { textContent: `${t.width}×${t.height}` }), ...[`種子 ${t.seed}`, `${t.steps} 步`, `出片花了 ${mins(t.spent)}`].map((x) => el("span", { textContent: x })), el("span", { className: "spacer" }), ...(t.still ? useStill(t) : enlargeBy(t)),
       el("button", { className: "quiet", textContent: "用這組設定", onclick: () => restore(t) }), Object.assign(el("a", { className: "quiet", textContent: "下載", href: `take/${t.file}?download=1` })),
       el("button", { className: "quiet", textContent: "刪除", onclick: async () => { if (!confirm("刪掉這支作品？檔案會一起刪除。")) return; await fetch(`api/take/${t.id}`, { method: "DELETE" }); showTake(null); tick(); } }));
     return;
@@ -327,6 +327,12 @@ function drawScreen() {
   if (bad && st.now - bad.at < 600) { blank("這支沒有出成。", S.shape); cap.replaceChildren(el("span", { className: "bad", textContent: bad.text })); return; }
   const wary = st && !st.machine.tested && !st.takes.length;
   blank(`寫好提示詞按「出片」，這裡會一步一步看到畫面顯影出來。${wary ? "這張顯示卡還沒實測過，第一支請先用試片尺寸、5 秒。" : ""}`, S.shape); cap.replaceChildren();
+}
+function enlargeBy(t) {  // 不能放大時也留著按鈕並寫明原因，不然使用者找不到這個功能
+  const why = t.enlarged ? "這支已經放大過" : t.fps !== 12.5 ? "每秒 12.5 格的片才能放大" : !t.clip ? "這支是舊版出的，沒有留下放大用的資料" : "";
+  const b = el("button", { className: "quiet", textContent: `放大到 ${BIG[t.shape][t.quality]}`, disabled: !!why, title: "MAGI-2 自家的放大模型，格數也會加倍，聲音不變。實驗功能" });
+  b.onclick = () => post(`api/take/${t.id}/enlarge`).then(() => { showTake(null); toast("排進去放大了"); tick(); }).catch(() => {});
+  return why ? [b, el("span", { className: "why", textContent: why })] : [b];
 }
 const useStill = (t) => [["first", "當首圖"], ["last", "當尾圖"], ["ref", "當參考圖"], [null, "放進素材盒"]].map(([as, label]) => el("button", { className: "quiet", textContent: label, onclick: async () => {
   const a = await post(`api/take/${t.id}/asset`); assets.set(a.id, a);
