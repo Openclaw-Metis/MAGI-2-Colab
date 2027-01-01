@@ -1,9 +1,11 @@
 """實驗用：同一組雜訊一次出多支，每支用不同的固定首圖方式。modes 例：noise0.05,noise0.15,euler,free"""
+import importlib
 import sys
 import torch
 
-def _mod(suffix):
-    return next(m for n, m in list(sys.modules.items()) if m is not None and n.endswith(suffix) and "MAGI" in n.upper())
+def _mod(suffix):  # 節點的模組要到第一次取樣才載入
+    base = next(n for n, m in list(sys.modules.items()) if m is not None and n.endswith(".backend.pipeline") and "MAGI" in n.upper())
+    return importlib.import_module(base.removesuffix(".backend.pipeline") + suffix)
 
 class StudioExp:
     CATEGORY = "exp"; RETURN_TYPES = ("MAGI2_SAMPLES", "STRING"); FUNCTION = "sample"
