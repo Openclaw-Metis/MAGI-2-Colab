@@ -74,6 +74,8 @@ TESTS = {
     "fps25": lambda: order("noodles", fps=25),
     "steps16": lambda: order("noodles", steps=16),
     "still": lambda: order("noodles", still=True),
+    "firstlast4": lambda: order("pictures", first=asset("first.png"), last=asset("last.png"), variants=4),
+    "unrelated4": lambda: order("palace", first=asset("palace.png"), last=asset("flower.png"), variants=4),
     "variants2": lambda: order("noodles", variants=2),
     # 下面五支用來分辨首尾圖的反差從哪裡來
     "nopicture": lambda: order("pictures"),

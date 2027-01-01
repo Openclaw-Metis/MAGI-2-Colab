@@ -30,12 +30,14 @@ def budget(m: dict, job: dict) -> dict:
     out: dict = {}
     if os.environ.get("STUDIO_AUTO_MEMORY") == "1":
         return out
-    out["ram_gb"] = float(min(MODEL_GB, max(8, int(m["ram_gb"] - 18))))
     w, h = graph.frame_size(job["shape"], job["quality"])
-    frames = 1 if job["still"] else int(job["seconds"] * job["fps"] / 4) + 2
-    working = 3.5 + 0.21 * (frames * (w // 16) * (h // 16) / 1000 + 1.5 + 2 * len(job["refs"]))  # GB，節點作者量的公式
-    spare = m["vram_gb"] - working - 4.5 - (24 if m["shares_card"] else 0)  # 4.5 是配置器的碎片和搬運中的權重，24 是同時在卡上的助手
-    if job["variants"] == 1 and working < m["vram_gb"] / 2 and spare >= 8:  # 長片和多支走節點自己的分段規劃
+    frames, clips = 1 if job["still"] else int(job["seconds"] * job["fps"] / 4) + 2, job["variants"]
+    tokens = frames * (w // 16) * (h // 16) / 1000 + 1.5 + 2 * len(job["refs"])  # 千
+    out["ram_gb"] = float(min(MODEL_GB, max(8, int(m["ram_gb"] - 18 - (4 if clips > 1 else 0)))))  # 多支同時走，記憶體裡也要放每支的中間結果
+    # 一步運算要用的顯示記憶體（GB）：單支是節點作者量的公式，多支是在 A100 上五支一起出量到的
+    working = 3.5 + 0.21 * tokens if clips == 1 else 4.0 + 0.092 * tokens * clips
+    spare = m["vram_gb"] - working - (4.5 if clips == 1 else 8) - (24 if m["shares_card"] else 0)  # 配置器的碎片、搬運中的權重，以及同時在卡上的助手
+    if working < m["vram_gb"] / 2 and spare >= 8:  # 更長更大的片走節點自己的分段規劃
         out |= {"vram_preset": "Manual", "vram_cache_gb": float(int(spare)), "experts_per_batch": 128 if m["vram_gb"] >= 28 else 64, "token_chunk": 1024}
     return out
 

@@ -194,7 +194,6 @@ function drawTray() {
   }));
   $("slot-notes").replaceChildren(...[["first", "首圖"], ["last", "尾圖"], ["sound", "自備聲音"]].map(([k, n]) => [assets.get(S.slots[k]), n]).filter(([a]) => a?.seen).map(([a, n]) => el("label", {}, `助手${a.kind === "audio" ? "聽" : "看"}到的${n}，可以改`, seenBox(a, n))));
   $("look").hidden = !inUse().some((a) => !a.seen);
-  const v = $("variants"); v.disabled = !!S.slots.last; if (S.slots.last) v.value = "1";
   promptChanged();
 }
 
@@ -252,7 +251,7 @@ $("order").onsubmit = (e) => e.preventDefault();
 const mins = (s) => (s == null ? "" : s < 60 ? `${Math.round(s)} 秒` : `${Math.floor(s / 60)} 分 ${Math.round(s % 60)} 秒`);
 async function estimate() {
   const q = new URLSearchParams({ shape: S.shape, quality: $("quality").value, seconds: seconds(), fps: $("fps").value, steps: $("steps").value, variants: $("variants").value });
-  try { const { seconds: s } = await (await fetch(`api/estimate?${q}`)).json(); $("eta").textContent = s ? `約 ${mins(s)}` : ""; } catch { $("eta").textContent = ""; }
+  try { const { seconds: s } = await (await fetch(`api/estimate?${q}`)).json(); const n = +$("variants").value; $("eta").textContent = s ? `約 ${mins(s)}${n > 1 ? `，平均一版 ${mins(s / n)}` : ""}` : ""; } catch { $("eta").textContent = ""; }
 }
 
 // ---------- 螢幕 ----------

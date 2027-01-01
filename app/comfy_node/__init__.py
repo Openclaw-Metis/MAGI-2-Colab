@@ -1,10 +1,10 @@
 """聲畫台的小節點：尾圖（實驗），以及首尾圖的反差修正。
 
-MAGI-2 的開源節點只會固定首圖。這裡不改它的原始碼，而是在取樣時包住 Sequence.forward：
-每一步都把最後一格潛空間換成乾淨的尾圖、時間設為 0，再把該格的速度改寫成「剛好走到尾圖」。
+MAGI-2 的開源節點只會固定首圖，而且固定後畫面會變硬。這裡不改它的原始碼，只在取樣期間包住它用到的幾個函式。
 """
 from __future__ import annotations
 
+import os
 import sys
 from contextlib import contextmanager
 
@@ -14,6 +14,13 @@ def _module(suffix: str):
         if mod is not None and name.endswith(suffix) and "MAGI" in name.upper():
             return mod
     raise RuntimeError("找不到 MAGI-2 節點，請先執行安裝那一格")
+
+
+def _backend(name: str):
+    """節點的模組有些要到第一次取樣才載入，所以用名稱匯入。"""
+    import importlib
+
+    return importlib.import_module(_module(".backend.pipeline").__name__.removesuffix("pipeline") + name)
 
 
 def encode_last(image, width: int, height: int):
@@ -39,27 +46,75 @@ def encode_last(image, width: int, height: int):
 
 
 @contextmanager
-def held_last(latent):
+def held_ends(grid, first: bool, last, blur: float, euler: bool, seed: int):
+    """固定首圖和尾圖。實測固定的圖太乾淨時，模型畫的部分反差和銳利度會衝高，交界跳一下，所以：
+    模型看到的那一份圖加一點雜訊（blur），時間也照實標；畫面改用一階取樣（euler），不讓八步的外推再放大一次。成片裡的圖仍是原圖。
+    節點自己會固定首圖。尾圖是每一步換成那張圖，再把速度改寫成「剛好走到尾圖」。
+    單支走 Sequence.forward；一次多支時節點自己把每支接成一長串，只能從它取用的三個函式下手。"""
     import torch
 
-    cls = _module(".backend.native.sequence").Sequence
-    original = cls.forward
+    seq, rf = _backend("native.sequence"), _backend("unipc_rf")
+    frames, row = grid[0], grid[1] * grid[2]
+    forward, tokens, embed, Solver = seq.Sequence.forward, seq.tokens, seq.sinusoidal_embedding_1d, rf.UniPC2
+    eps, state = {}, {"single": False, "joined": False}
 
-    def forward(self, model, video, video_t, audio, *args, **kwargs):
-        last = latent.to(video)
-        t = float(video_t[-1])
-        mine, times = torch.cat([video[:, :-1], last], dim=1), video_t.clone()
-        times[-1] = 0
-        v, a = original(self, model, mine, times, audio, *args, **kwargs)
-        v = v.clone()
-        v[:, -1:] = (video[:, -1:] - last) / max(t, 1e-4)
-        return v, a
+    def softened(picture):
+        if not blur:
+            return picture
+        if "noise" not in eps:
+            eps["noise"] = torch.randn(picture.shape, generator=torch.Generator("cpu").manual_seed(seed))
+        return (1 - blur) * picture + blur * eps["noise"].to(picture)
 
-    cls.forward = forward
+    def seen(video):
+        """模型看到的潛空間"""
+        head = softened(video[:, :1]) if first else video[:, :1]
+        return torch.cat([head, video[:, 1:]] if last is None else [head, video[:, 1:-1], softened(last.to(video))], dim=1)
+
+    def to_last(video, velocity, t):
+        if last is None:
+            return velocity
+        velocity = velocity.clone()
+        velocity[:, -1:] = (video[:, -1:] - last.to(video)) / max(float(t), 1e-4)
+        return velocity
+
+    def forward_held(self, model, video, video_t, audio, *args, **kwargs):
+        times, t = video_t.clone(), float(video_t[-1])
+        if first:
+            times[0] = blur
+        if last is not None:
+            times[-1] = blur
+        state["single"] = True
+        try:
+            v, a = forward(self, model, seen(video), times, audio, *args, **kwargs)
+        finally:
+            state["single"] = False
+        return to_last(video, v, t), a
+
+    def embed_held(dim, times):
+        if not state["single"]:
+            state["joined"] = True  # 多支時，每一步都先算時間再取潛空間；參考素材在這之前就取完了
+            times = times.clone()
+            if first:
+                times[:row] = blur
+            if last is not None:
+                times[(frames - 1) * row: frames * row] = blur
+        return embed(dim, times)
+
+    def tokens_held(latent):
+        return tokens(seen(latent) if state["joined"] and tuple(latent.shape[1:]) == tuple(grid) else latent)
+
+    class SolverHeld(Solver):
+        def advance(self, x, velocity, sigma, target):
+            if x.ndim != 4:  # 聲音照舊
+                return super().advance(x, velocity, sigma, target)
+            velocity = to_last(x, velocity, sigma)
+            return x - velocity.float() * (float(sigma) - float(target)) if euler else super().advance(x, velocity, sigma, target)
+
+    seq.Sequence.forward, seq.tokens, seq.sinusoidal_embedding_1d, rf.UniPC2 = forward_held, tokens_held, embed_held, SolverHeld
     try:
         yield
     finally:
-        cls.forward = original
+        seq.Sequence.forward, seq.tokens, seq.sinusoidal_embedding_1d, rf.UniPC2 = forward, tokens, embed, Solver
 
 
 class StudioLastFrame:
@@ -75,6 +130,7 @@ class StudioLastFrame:
         return ({**latent, "studio_last": encode_last(image, latent["width"], latent["height"])},)
 
 
+HELD_BLUR, HELD_EULER = float(os.environ.get("STUDIO_HELD_BLUR", "0.15")), os.environ.get("STUDIO_HELD_EULER", "1") == "1"
 LUMA = (0.299, 0.587, 0.114)
 
 
@@ -156,7 +212,7 @@ class StudioMatchLook:
 
 
 class StudioSampler:
-    """原本的 MAGI2Sampler，加上尾圖。沒有尾圖時完全等於原節點。"""
+    """原本的 MAGI2Sampler，加上固定首圖和尾圖的做法。兩者都沒有時完全等於原節點。"""
 
     CATEGORY = "MAGI-2 Studio"
     RETURN_TYPES = ("MAGI2_SAMPLES", "STRING")
@@ -171,11 +227,13 @@ class StudioSampler:
     def sample(self, **kwargs):
         import nodes
 
-        run = nodes.NODE_CLASS_MAPPINGS["MAGI2Sampler"]().sample
-        last = kwargs["latent_image"].get("studio_last")
-        if last is None:
+        run, latent = nodes.NODE_CLASS_MAPPINGS["MAGI2Sampler"]().sample, kwargs["latent_image"]
+        last, first = latent.get("studio_last"), latent.get("first_frame") is not None
+        seconds, fps = float(latent["seconds"]), float(latent["fps"])
+        if last is None and not first or not seconds:
             return run(**kwargs)
-        with held_last(last):
+        grid = (_backend("native.sampling").latent_lengths(seconds, fps, 4)[0], latent["height"] // 16, latent["width"] // 16)
+        with held_ends(grid, first, last, HELD_BLUR, HELD_EULER, int(kwargs["seed"])):
             return run(**kwargs)
 
 

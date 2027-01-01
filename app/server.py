@@ -189,8 +189,6 @@ class Studio:
         graph.frame_size(job["shape"], job["quality"])
         job["assets"] = {k: d.get(k) for k in ("first", "last", "sound")}
         job["refs"] = [{k: r.get(k) for k in ("id", "role", "note")} for r in d.get("refs", [])]
-        if job["still"] or job["assets"]["last"]:
-            job["variants"] = 1  # 尾圖只接在單支的取樣路徑上
         self.last_seen = time.time()
         self.queue.append(job)
         self.wake.set()
