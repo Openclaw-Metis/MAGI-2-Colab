@@ -320,7 +320,7 @@ function drawScreen() {
   if (job) {
     const film = st.film;
     if (film && screen.dataset.film !== String(film)) { screen.dataset.film = film; screen.replaceChildren(el("img", { src: `api/film?v=${film}`, alt: "顯影中的預覽" })); }
-    else if (!film) { delete screen.dataset.film; blank(job.stage === "顯影" ? "第一步顯影中，走完一步就會看到雛形。" : "正在準備。第一支片要先把模型讀進記憶體，會比後面的慢很多。", job.shape); }
+    else if (!film) { delete screen.dataset.film; blank(job.enlarge ? "正在把成片放大，格數也會加倍，聲音不變。" : job.stage === "顯影" ? "第一步顯影中，走完一步就會看到雛形。" : "正在準備。第一支片要先把模型讀進記憶體，會比後面的慢很多。", job.shape); }
     cap.replaceChildren(el("b", { textContent: job.stage === "顯影" ? `顯影 第 ${job.step}／${job.steps} 步` : job.stage }), el("progress", { max: 1, value: job.progress || 0 }), el("span", { textContent: job.eta ? `約剩 ${mins(job.eta)}` : `已經 ${mins(st.now - job.began)}` }), el("span", { className: "spacer" }), el("button", { className: "quiet", textContent: "取消", onclick: () => post(`api/cancel/${job.id}`).catch(() => {}) }));
     return;
   }
