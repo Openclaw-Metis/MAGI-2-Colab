@@ -13,12 +13,14 @@ import shutil
 import subprocess
 import time
 import uuid
+import zipfile
 from pathlib import Path
 
 import aiohttp
 from aiohttp import web
 
 import assistant
+import clips
 import graph
 import machine
 
@@ -34,6 +36,13 @@ ASSETS, TAKES = DATA / "素材", DATA / "作品"
 CACHE = Path("/tmp/studio")
 INPUT = COMFY_DIR / "input"
 MAX_UPLOAD = 300 * 2**20
+AUTO_OFF = 60 * int(os.environ.get("STUDIO_AUTO_OFF", "0"))  # 閒置幾秒後筆記本會關機，0 是不關
+UNDO_SECONDS = 8  # 刪除後幾秒內可以復原，過了檔案才真的刪掉
+ENGINE_DOWN = "影片引擎在出片途中停掉了，通常是記憶體不夠。它會自動重開，並把模型讀回記憶體。等它好了，可以把長度、尺寸或版數調小一點再出一次。"
+
+
+class EngineDown(RuntimeError):
+    """ComfyUI 整個停掉，不是這支片的設定有錯。"""
 
 
 def run(*cmd: str) -> str:
@@ -69,6 +78,12 @@ class Studio:
         for d in (ASSETS, TAKES, CACHE, INPUT):
             d.mkdir(parents=True, exist_ok=True)
         self.assets, self.takes = load_all(ASSETS), load_all(TAKES)
+        for aid in [k for k, a in self.assets.items() if a.get("hidden")]:  # 舊版按了移除只是藏起來，檔案還在
+            for name in (self.assets.pop(aid)["file"], f"{aid}.json"):
+                (ASSETS / name).unlink(missing_ok=True)
+        self.chores: set[asyncio.Task] = set()
+        self.trash: dict[str, tuple[dict, dict, list[Path]]] = {}  # 剛刪、還能復原的：編號 → (原本在哪一份清單, 內容, 檔案)
+        self.engine: dict = {"up": True}
         self.queue: list[dict] = []
         self.job: dict | None = None
         self.film: bytes | None = None
@@ -95,6 +110,18 @@ class Studio:
                 self.load = {"vram": round(float(used) / 1024, 1), "util": int(util), "ram": round(psutil.virtual_memory().used / 2**30, 1), "disk_free": round(disk.free / 1e9)}
             except ValueError:
                 pass
+            await asyncio.sleep(3)
+
+    async def watch_engine(self) -> None:
+        """影片引擎還在不在，以及模型讀回記憶體的進度。"""
+        while True:
+            try:
+                async with self.http.get(f"{COMFY}/studio/preload", timeout=aiohttp.ClientTimeout(total=30)) as r:
+                    self.engine = {"up": True, **(await r.json())}
+            except aiohttp.ClientConnectorError:
+                self.engine = {"up": False}
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+                pass  # 忙著算的時候可能來不及回應，不算停掉
             await asyncio.sleep(3)
 
     @property
@@ -150,6 +177,8 @@ class Studio:
             cmd = ["-t", "30", "-vn", "-ar", "44100", "-ac", "2"]
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(raw), *cmd, str(out)], check=True)
         meta = {"file": out.name, **probe(out)}
+        if info["duration"] > 30.5:
+            meta["cut_from"] = info["duration"]
         if kind == "audio":
             meta["peaks"] = self.peaks(out)
         return meta
@@ -166,7 +195,7 @@ class Studio:
 
     def asset_path(self, aid: str) -> Path:
         if aid not in self.assets:
-            raise web.HTTPBadRequest(text="找不到素材，請重新上傳")
+            raise web.HTTPBadRequest(text="有素材已經刪掉了，請重新上傳或換一個")
         return ASSETS / self.assets[aid]["file"]
 
     def to_comfy(self, aid: str) -> str:
@@ -177,19 +206,37 @@ class Studio:
         return dst.name
 
     # ---------- 出片 ----------
-    async def add_job(self, request: web.Request) -> web.Response:
-        d = await request.json()
-        if not str(d.get("prompt", "")).strip():
-            raise web.HTTPBadRequest(text="提示詞是空的")
-        start = d.get("start", "text")
-        job = {"id": uuid.uuid4().hex[:10], "created": time.time(), "prompt": d["prompt"], "start": start, "parent": d.get("parent"),
+    def read_job(self, d: dict) -> dict:
+        """把網頁送來的設定整理成一份工作。試算和出片走同一條路，才不會一個說可以、一個說不行。"""
+        job = {"prompt": str(d.get("prompt", "")), "start": d.get("start", "text"), "parent": d.get("parent"), "after": d.get("after"),
                "shape": d.get("shape", "wide"), "quality": d.get("quality", "draft"), "still": bool(d.get("still")),
                "seconds": min(30.0, max(1.0, float(d.get("seconds", 5)))), "fps": 25.0 if float(d.get("fps", 12.5)) == 25 else 12.5,
-               "steps": 16 if int(d.get("steps", 8)) == 16 else 8, "variants": min(4, max(1, int(d.get("variants", 1)))),
-               "seed": int(d["seed"]) % 2**32 if d.get("seed") not in (None, "") else random.randrange(2**32)}
+               "steps": 16 if int(d.get("steps", 8)) == 16 else 8, "variants": min(4, max(1, int(d.get("variants", 1))))}
         graph.frame_size(job["shape"], job["quality"])
         job["assets"] = {k: d.get(k) for k in ("first", "last", "sound")}
-        job["refs"] = [{k: r.get(k) for k in ("id", "role", "note")} for r in d.get("refs", [])]
+        job["refs"] = [{"id": r.get("id"), "role": r.get("role"), "note": r.get("note"), "tag": r.get("tag"), "sound": bool(r.get("sound")), "use": float(r["use"]) if r.get("use") else None} for r in d.get("refs", [])]
+        return job
+
+    def refusal(self, job: dict) -> dict | None:
+        gone = [r.get("tag") or "參考素材" for r in job["refs"] if r["id"] not in self.assets] + [n for k, n in (("first", "首圖"), ("last", "尾圖"), ("sound", "自備聲音")) if job["assets"].get(k) and job["assets"][k] not in self.assets]
+        if gone:
+            return {"why": f"{'、'.join(gone)} 的素材已經刪掉了，拿掉它或換一個。", "options": []}
+        return machine.refusal(self.machine, self.sized(job))
+
+    def sized(self, job: dict) -> dict:
+        """補上參考素材的種類、尺寸和長度，試算佔多少記憶體時要用。"""
+        return {**job, "refs": [{**{k: self.assets[r["id"]].get(k) for k in ("kind", "width", "height", "duration")}, **r} for r in job["refs"] if r["id"] in self.assets]}
+
+    async def add_job(self, request: web.Request) -> web.Response:
+        d = await request.json()
+        job = self.read_job(d)
+        if not job["prompt"].strip():
+            raise web.HTTPBadRequest(text="提示詞是空的")
+        if no := self.refusal(job):
+            raise web.HTTPBadRequest(text="".join([no["why"], *(["可以" + "，或".join(o["label"] for o in no["options"]) + "。"] if no["options"] else [])]))
+        used = [*filter(None, job["assets"].values()), *(r["id"] for r in job["refs"])]
+        job.update(id=uuid.uuid4().hex[:10], created=time.time(), seed=int(d["seed"]) % 2**32 if d.get("seed") not in (None, "") else random.randrange(2**32),
+                   names={i: {k: self.assets[i].get(k) for k in ("name", "kind")} for i in used})  # 素材日後刪掉了，還說得出缺的是哪一個
         self.last_seen = time.time()
         self.queue.append(job)
         self.wake.set()
@@ -200,6 +247,7 @@ class Studio:
         if not take or not take.get("clip"):
             raise web.HTTPBadRequest(text="這支片沒有留下可以放大的資料，要重新出一次")
         job = {k: take[k] for k in ("prompt", "start", "shape", "quality", "still", "seconds", "fps", "steps", "assets", "refs", "seed")}
+        job.update({k: take[k] for k in ("after", "names") if take.get(k)})
         job.update(id=uuid.uuid4().hex[:10], created=time.time(), parent=take["id"], variants=1, enlarge=take["id"])
         self.last_seen = time.time()
         self.queue.append(job)
@@ -214,8 +262,18 @@ class Studio:
         for key, field in (("first", "first_frame"), ("last", "last_frame"), ("sound", "own_sound")):
             if a.get(key):
                 full[field] = self.to_comfy(a[key])
-        full["references"] = [(self.assets[r["id"]]["kind"], str(self.asset_path(r["id"]))) for r in job["refs"]]
-        return graph.build(full, self.machine["compute"], self.machine["keep"], machine.budget(self.machine, job))
+        full["references"] = [(self.assets[r["id"]]["kind"], str(self.first_part(r["id"], r.get("use"))), bool(r.get("sound"))) for r in job["refs"]]
+        return graph.build(full, self.machine["compute"], self.machine["keep"], machine.budget(self.machine, self.sized(job)))
+
+    def first_part(self, aid: str, seconds: float | None) -> Path:
+        """參考影片或聲音只用前幾秒。"""
+        src = self.asset_path(aid)
+        if not seconds or seconds >= (self.assets[aid].get("duration") or 0):
+            return src
+        out = CACHE / f"{src.stem}_{seconds:g}s{src.suffix}"
+        if not out.exists():
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-t", f"{seconds:g}", *(["-c:v", "libx264", "-crf", "18", "-c:a", "aac"] if src.suffix == ".mp4" else []), str(out)], check=True)
+        return out
 
     async def worker(self) -> None:
         while True:
@@ -229,7 +287,12 @@ class Studio:
             try:
                 await self.render(job)
             except Exception as exc:
-                text = str(exc) or type(exc).__name__
+                down = isinstance(exc, (EngineDown, aiohttp.ClientConnectionError))
+                text = ENGINE_DOWN if down else str(exc) or type(exc).__name__
+                if "out of memory" in text.lower() or "allocation on device" in text.lower():
+                    text = "顯示記憶體不夠，這支沒有算完。把長度、尺寸或版數調小一點再出一次。"
+                if down:
+                    self.engine = {"up": False}
                 if not job.get("cancelled"):
                     print("[studio] 出片失敗", text, flush=True)
                     self.errors = [{"id": job["id"], "text": text[:600], "at": time.time(), "job": {k: v for k, v in job.items() if k != "preview"}}, *self.errors][:5]
@@ -250,18 +313,51 @@ class Studio:
         if job.get("enlarge") and not graph.refiner_ready(COMFY_DIR):
             job["stage"] = "下載放大模型，只有第一次需要（約 8 GB）"
             await asyncio.to_thread(graph.fetch_refiner, COMFY_DIR)
+        while not self.engine["up"] and not job.get("cancelled"):  # 上一支把它弄停了，等筆記本重開它
+            job["stage"] = "等影片引擎重開"
+            await asyncio.sleep(1)
         client = uuid.uuid4().hex
+        pid = None
+        while not await self.follow(job, client, pid):  # 連線斷了但片還在算，接回去繼續看
+            pid = job["prompt_id"]
+            await asyncio.sleep(1)
+            try:
+                async with self.http.get(f"{COMFY}/queue") as r:
+                    waiting = await r.json()
+                async with self.http.get(f"{COMFY}/history/{pid}") as r:
+                    done = pid in await r.json()
+            except aiohttp.ClientError:
+                raise EngineDown
+            if done:
+                break
+            if not any(pid in item for side in waiting.values() for item in side):
+                raise EngineDown
+        pid = job["prompt_id"]
+        async with self.http.get(f"{COMFY}/history/{pid}") as r:
+            outputs = (await r.json()).get(pid, {}).get("outputs", {})
+        files = [COMFY_DIR / "output" / f.get("subfolder", "") / f["filename"]
+                 for _, out in sorted(outputs.items()) for group in out.values() if isinstance(group, list)
+                 for f in group if isinstance(f, dict) and f.get("type") == "output" and str(f.get("filename")).endswith((".mp4", ".png"))]
+        if not files:
+            raise RuntimeError("ComfyUI 沒有產生檔案，請看筆記本最後一格的紀錄")
+        job["stage"] = "存檔"
+        for i, src in enumerate(files):
+            await asyncio.to_thread(self.keep_take, job, src, i)
+
+    async def follow(self, job: dict, client: str, pid: str | None) -> bool:
+        """送出工作並看著它算完。pid 有值表示已經送過，只是重新連線。算完回傳 True，連線中斷回傳 False。"""
         async with self.http.ws_connect(f"{COMFY}/ws?clientId={client}", max_msg_size=0, heartbeat=30) as ws:
-            async with self.http.post(f"{COMFY}/prompt", json={"prompt": self.prepare(job), "client_id": client}) as r:
-                answer = await r.json()
-                if r.status != 200:
-                    nodes = answer.get("node_errors") or {}
-                    detail = "；".join(e.get("details") or e.get("message", "") for n in nodes.values() for e in n.get("errors", []))
-                    raise RuntimeError(detail or json.dumps(answer.get("error", answer), ensure_ascii=False))
-            pid = job["prompt_id"] = answer["prompt_id"]
             self.events = ws
-            if job.get("cancelled"):  # 還在送出時就按了取消
-                await self.drop(pid)
+            if not pid:
+                async with self.http.post(f"{COMFY}/prompt", json={"prompt": await asyncio.to_thread(self.prepare, job), "client_id": client}) as r:
+                    answer = await r.json()
+                    if r.status != 200:
+                        nodes = answer.get("node_errors") or {}
+                        detail = "；".join(e.get("details") or e.get("message", "") for n in nodes.values() for e in n.get("errors", []))
+                        raise RuntimeError(detail or json.dumps(answer.get("error", answer), ensure_ascii=False))
+                pid = job["prompt_id"] = answer["prompt_id"]
+                if job.get("cancelled"):  # 還在送出時就按了取消
+                    await self.drop(pid)
             async for msg in ws:
                 if msg.type is not aiohttp.WSMsgType.TEXT:
                     if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
@@ -281,21 +377,13 @@ class Studio:
                     raise RuntimeError(data.get("exception_message") or "ComfyUI 回報錯誤")
                 elif kind == "execution_interrupted":
                     job["cancelled"] = True
-                    raise RuntimeError("已取消")
                 elif kind == "execution_success":
+                    return True
+                if job.get("cancelled"):
                     break
         if job.get("cancelled"):
             raise RuntimeError("已取消")
-        async with self.http.get(f"{COMFY}/history/{pid}") as r:
-            outputs = (await r.json()).get(pid, {}).get("outputs", {})
-        files = [COMFY_DIR / "output" / f.get("subfolder", "") / f["filename"]
-                 for _, out in sorted(outputs.items()) for group in out.values() if isinstance(group, list)
-                 for f in group if isinstance(f, dict) and f.get("type") == "output" and str(f.get("filename")).endswith((".mp4", ".png"))]
-        if not files:
-            raise RuntimeError("ComfyUI 沒有產生檔案，請看筆記本最後一格的紀錄")
-        job["stage"] = "存檔"
-        for i, src in enumerate(files):
-            await asyncio.to_thread(self.keep_take, job, src, i)
+        return False
 
     def on_monitor(self, job: dict, d: dict) -> None:
         if d.get("film"):
@@ -315,6 +403,7 @@ class Studio:
         at = "0" if src.suffix == ".png" else str(round(min(1.0, job["seconds"] / 3), 2))
         run("ffmpeg", "-y", "-loglevel", "error", "-ss", at, "-i", str(dst), "-frames:v", "1", "-vf", "scale=360:-2", str(thumb))
         take = {k: job[k] for k in ("prompt", "start", "shape", "quality", "still", "seconds", "fps", "steps", "assets", "refs", "parent")}
+        take.update({k: job[k] for k in ("after", "names") if job.get(k)})
         kept = src.with_name(f"{job['id']}_{i}.pt")  # 解碼前的成片，留著才能放大
         if kept.exists():
             shutil.move(str(kept), str(TAKES / f"{tid}.pt"))
@@ -343,12 +432,95 @@ class Studio:
         self.queue = [j for j in self.queue if j["id"] != jid]
         return web.json_response({"ok": True})
 
-    async def delete_take(self, request: web.Request) -> web.Response:
-        take = self.takes.pop(request.match_info["id"], None)
-        if take:
-            for name in (take["file"], take["thumb"], f"{take['id']}.json", f"{take['id']}.pt"):
-                (TAKES / name).unlink(missing_ok=True)
-        return web.json_response({"ok": True})
+    # ---------- 刪除、復原、下載 ----------
+    def discard(self, shelf: dict, key: str, files: list[Path]) -> None:
+        """先從清單拿掉，過幾秒檔案才真的刪，這段時間可以復原。"""
+        self.trash[key] = (shelf, shelf.pop(key), files)
+
+        async def later() -> None:
+            await asyncio.sleep(UNDO_SECONDS)
+            if gone := self.trash.pop(key, None):
+                for path in gone[2]:
+                    path.unlink(missing_ok=True)
+
+        task = asyncio.create_task(later())
+        self.chores.add(task)
+        task.add_done_callback(self.chores.discard)
+
+    async def undo(self, request: web.Request) -> web.Response:
+        back = []
+        for key in (await request.json())["ids"]:
+            if gone := self.trash.pop(key, None):
+                gone[0][key] = gone[1]
+                back.append(key)
+        return web.json_response({"ids": back})
+
+    async def delete_takes(self, request: web.Request) -> web.Response:
+        ids = [i for i in (await request.json())["ids"] if i in self.takes]
+        busy = {j.get("enlarge") for j in (self.job, *self.queue) if j}
+        if busy & set(ids):
+            raise web.HTTPConflict(text="有一支正在放大或排隊放大，等它好了再刪")
+        for tid in ids:
+            take = self.takes[tid]
+            self.discard(self.takes, tid, [TAKES / name for name in (take["file"], take["thumb"], f"{tid}.json", f"{tid}.pt")])
+        return web.json_response({"ids": ids})
+
+    def chosen(self, request: web.Request) -> list[dict]:
+        """網址上指定的作品，照順序。沒指定就是全部，從最早的開始。"""
+        ids = [i for i in request.query.get("ids", "").split(",") if i]
+        takes = [self.takes[i] for i in ids if i in self.takes] if ids else sorted(self.takes.values(), key=lambda t: t["created"])
+        if not takes:
+            raise web.HTTPNotFound(text="沒有可以下載的作品")
+        return takes
+
+    async def download_zip(self, request: web.Request) -> web.StreamResponse:
+        takes = self.chosen(request)
+
+        def pack() -> Path:
+            out = self.outbox(".zip")
+            with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:  # 影片已經壓縮過，再壓只是浪費時間
+                for n, t in enumerate(takes, 1):
+                    z.write(TAKES / t["file"], f"{n:02d}_{t['width']}x{t['height']}_seed{t['seed']}{Path(t['file']).suffix}")
+            return out
+
+        return attachment(await asyncio.to_thread(pack), f"magi2_{len(takes)}.zip")
+
+    async def download_merged(self, request: web.Request) -> web.StreamResponse:
+        takes = [t for t in self.chosen(request) if not t["still"]]
+        if len(takes) < 2:
+            raise web.HTTPBadRequest(text="要選兩支以上的影片才能合併")
+        out = self.outbox(".mp4")
+        try:
+            await asyncio.to_thread(clips.merge, [TAKES / t["file"] for t in takes], [b.get("after") == a["id"] for a, b in zip(takes, takes[1:])], out)
+        except subprocess.CalledProcessError as exc:
+            print("[studio] 合併失敗", (exc.stderr or b"")[-800:], flush=True)
+            raise web.HTTPInternalServerError(text="這幾支合併不起來，請改用分開下載")
+        return attachment(out, f"magi2_merged_{len(takes)}.mp4")
+
+    @staticmethod
+    def outbox(suffix: str) -> Path:
+        """下載用的臨時檔。一小時前的順手清掉。"""
+        box = CACHE / "outbox"
+        box.mkdir(exist_ok=True)
+        for old in box.iterdir():
+            if time.time() - old.stat().st_mtime > 3600:
+                old.unlink(missing_ok=True)
+        return box / f"{uuid.uuid4().hex[:10]}{suffix}"
+
+    async def continue_take(self, request: web.Request) -> web.Response:
+        """接著拍：最後一格變成下一支的首圖，說話聲變成音色參考。已經用自備聲音的片不必再參考音色。"""
+        take = self.takes.get(request.match_info["id"])
+        if not take or take["still"]:
+            raise web.HTTPBadRequest(text="只有影片可以接著拍")
+        src, name = TAKES / take["file"], f"種子 {take['seed']} 那支"
+        frame, voice = CACHE / f"{take['id']}_end.png", CACHE / f"{take['id']}_voice.wav"
+        await asyncio.to_thread(clips.last_frame, src, frame)
+        out = {"first": await self.keep_asset("image", frame, f"{name}的最後一格", f"end:{take['id']}")}
+        has_voice = any(x.get("role") == "音色" and x["id"] in self.assets for x in take["refs"])  # 一路接下去都用同一份聲音，才不會越接越走樣
+        if not take["assets"].get("sound") and not has_voice and (part := clips.speaking_part(take["prompt"], take.get("duration") or take["seconds"])):
+            await asyncio.to_thread(clips.cut_sound, src, voice, *part)
+            out["voice"] = await self.keep_asset("audio", voice, f"{name}的說話聲", f"voice:{take['id']}")
+        return web.json_response(out)
 
     # ---------- 提示詞助手 ----------
     async def writer_post(self, path: str) -> None:
@@ -423,35 +595,31 @@ class Studio:
     async def list_assets(self, request: web.Request) -> web.Response:
         return web.json_response(sorted(self.assets.values(), key=lambda a: -a["created"]))
 
+    async def keep_asset(self, kind: str, path: Path, name: str, origin: str) -> dict:
+        """把作品的一部分變成素材。origin 記著它從哪裡來，同一份只做一次。"""
+        for asset in self.assets.values():
+            if asset.get("origin") == origin:
+                return asset
+        aid = uuid.uuid4().hex[:10]
+        asset = await asyncio.to_thread(self.normalize, aid, kind, path)
+        asset.update(id=aid, kind=kind, name=name, created=time.time(), origin=origin)
+        self.assets[aid] = asset
+        save_json(ASSETS / f"{aid}.json", asset)
+        return asset
+
     async def asset_from_take(self, request: web.Request) -> web.Response:
-        """把試出的一格變成素材，才能放進首圖、尾圖或參考。同一格只做一份。"""
+        """把試出的一格變成素材，才能放進首圖、尾圖或參考。"""
         take = self.takes.get(request.match_info["id"])
         if not take or not take["still"]:
             raise web.HTTPBadRequest(text="只有試出的一格可以當素材")
-        asset = self.assets.get(take.get("asset", ""))
-        if not asset:
-            aid = uuid.uuid4().hex[:10]
-            asset = self.normalize(aid, "image", TAKES / take["file"])
-            asset.update(id=aid, kind="image", name=f"試出的一格，種子 {take['seed']}", created=time.time())
-            self.assets[aid], take["asset"] = asset, aid
-            save_json(TAKES / f"{take['id']}.json", take)
-        asset.pop("hidden", None)
-        save_json(ASSETS / f"{asset['id']}.json", asset)
-        return web.json_response(asset)
+        return web.json_response(await self.keep_asset("image", TAKES / take["file"], f"試出的一格，種子 {take['seed']}", f"still:{take['id']}"))
 
     async def delete_asset(self, request: web.Request) -> web.Response:
         aid = request.match_info["id"]
-        uses = lambda d: aid in d.get("assets", {}).values() or any(r["id"] == aid for r in d.get("refs", []))  # noqa: E731
-        if any(uses(j) for j in (self.job, *self.queue) if j):
+        if any(aid in j.get("assets", {}).values() or any(r["id"] == aid for r in j.get("refs", [])) for j in (self.job, *self.queue) if j):
             raise web.HTTPConflict(text="正在出的片或排隊中的片還在用這個素材，等它出完再移除")
         if asset := self.assets.get(aid):
-            if any(uses(t) for t in self.takes.values()):  # 出過片的素材只從素材盒收起來，之後「用這組設定」才找得到
-                asset["hidden"] = True
-                save_json(ASSETS / f"{aid}.json", asset)
-            else:
-                del self.assets[aid]
-                for name in (asset["file"], f"{aid}.json"):
-                    (ASSETS / name).unlink(missing_ok=True)
+            self.discard(self.assets, aid, [ASSETS / asset["file"], ASSETS / f"{aid}.json", INPUT / f"studio_{asset['file']}"])
         return web.json_response({"ok": True})
 
     async def edit_asset(self, request: web.Request) -> web.Response:
@@ -501,7 +669,8 @@ class Studio:
 
     async def messages_for(self, d: dict) -> list[dict]:
         seen = lambda aid: self.assets.get(aid or "", {}).get("seen")  # noqa: E731
-        ctx = dict(d, first_frame=d.get("first"), last_frame=d.get("last"), first_seen=seen(d.get("first")), last_seen=seen(d.get("last")),
+        before = self.takes.get(d.get("after") or "")
+        ctx = dict(d, before=before and before["prompt"], first_frame=d.get("first"), last_frame=d.get("last"), first_seen=seen(d.get("first")), last_seen=seen(d.get("last")),
                    references=[dict(r, seen=seen(r["id"])) for r in d.get("refs", [])])
         if d.get("sound"):
             ctx["own_sound"] = {"duration": self.assets.get(d["sound"], {}).get("duration"), "note": (seen(d["sound"]) or "").replace("\n", "；")}
@@ -537,28 +706,47 @@ class Studio:
         slim = lambda j: {k: v for k, v in j.items() if k not in ("prompt",)} if j else None  # noqa: E731
         return web.json_response({
             "machine": self.machine, "load": self.load, "job": slim(self.job), "queue": [slim(j) for j in self.queue], "film": self.film_id if self.film else 0,
+            "engine": self.engine, "max_seconds": machine.longest_clip(self.machine) if self.machine.get("limits") else 15, "off_in": max(0, AUTO_OFF - self.idle_for()) if AUTO_OFF and not self.busy() else None,
             "errors": self.errors, "takes": sorted(self.takes.values(), key=lambda t: -t["created"]), "writer": self.write["state"], "shares_card": self.shares_card,
             "saved_to": "雲端硬碟" if "/drive/" in str(DATA) else "暫存空間", "now": time.time()})
 
+    def busy(self) -> bool:
+        return bool(self.job or self.queue or self.write["state"] == "running")
+
+    def idle_for(self) -> float:
+        return 0 if self.busy() else time.time() - self.last_seen
+
     async def idle(self, request: web.Request) -> web.Response:
-        busy = bool(self.job or self.queue or self.write["state"] == "running")
-        return web.json_response({"idle": 0 if busy else time.time() - self.last_seen})
+        return web.json_response({"idle": self.idle_for()})
+
+    async def stay(self, request: web.Request) -> web.Response:
+        self.last_seen = time.time()
+        return web.json_response({"ok": True})
 
     async def estimate(self, request: web.Request) -> web.Response:
-        q = dict(request.query)
-        job = {"shape": q["shape"], "quality": q["quality"], "still": False, "seconds": float(q["seconds"]), "fps": float(q["fps"]), "steps": int(q["steps"]),
-               "variants": int(q.get("variants", 1)), "refs": [None] * int(q.get("refs", 0))}
-        if (seconds := machine.guess_seconds(self.machine, job)) is not None:
-            return web.json_response({"seconds": seconds, "still": machine.guess_seconds(self.machine, {**job, "still": True})})
-        w, h = graph.frame_size(q["shape"], q["quality"])  # 整個模型放得進記憶體時，節點會照之前出過的片按比例估
-        params = {"model": graph.MODEL, "speed_mode": "Exact", "width": w, "height": h, "seconds": q["seconds"], "fps": q["fps"], "steps": q["steps"], "batch": q.get("variants", 1)}
-        async with self.http.get(f"{COMFY}/magi2/estimate", params=params) as r:
-            return web.json_response(await r.json())
+        job = self.read_job(await request.json())
+        still, no_still = {**job, "still": True}, self.refusal({**job, "still": True})
+        out = {"no": self.refusal(job), "no_still": no_still}
+        if out["no"] and no_still:
+            return web.json_response(out)
+        if (seconds := machine.guess_seconds(self.machine, self.sized(job))) is not None:
+            return web.json_response({**out, "seconds": seconds, "still": machine.guess_seconds(self.machine, self.sized(still))})
+        w, h = graph.frame_size(job["shape"], job["quality"])  # 整個模型放得進記憶體時，節點會照之前出過的片按比例估
+        params = {"model": graph.MODEL, "speed_mode": "Exact", "width": w, "height": h, "seconds": job["seconds"], "fps": job["fps"], "steps": job["steps"], "batch": job["variants"]}
+        try:
+            async with self.http.get(f"{COMFY}/magi2/estimate", params=params) as r:
+                return web.json_response({**(await r.json()), **out})
+        except (aiohttp.ClientError, ValueError):  # 引擎重開的時候估不出來，限制還是要回
+            return web.json_response(out)
 
     async def get_film(self, request: web.Request) -> web.Response:
         if not self.film:
             raise web.HTTPNotFound()
         return web.Response(body=self.film, content_type="image/webp", headers={"Cache-Control": "no-store"})
+
+
+def attachment(path: Path, name: str) -> web.FileResponse:
+    return web.FileResponse(path, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 def file_route(folder: Path):
@@ -599,7 +787,7 @@ def password_gate():
             else:
                 wrong.append(time.time())
                 message = "密碼不對，請看筆記本印出來的那一組"
-        if request.path.startswith(("/api", "/media", "/take")):
+        if request.path.startswith(("/api", "/media", "/take", "/download", "/merge")):
             raise web.HTTPUnauthorized()
         return web.Response(text=page.replace("<!--message-->", message), content_type="text/html", status=401 if message else 200)
 
@@ -614,10 +802,11 @@ def make_app(studio: Studio, gated: bool) -> web.Application:
 
     app.add_routes([
         web.get("/", index), web.static("/static", HERE / "static"),
-        web.get("/api/state", studio.state), web.get("/api/idle", studio.idle), web.get("/api/estimate", studio.estimate), web.get("/api/film", studio.get_film),
+        web.get("/api/state", studio.state), web.get("/api/idle", studio.idle), web.post("/api/estimate", studio.estimate), web.post("/api/stay", studio.stay), web.get("/api/film", studio.get_film),
         web.post("/api/asset", studio.add_asset), web.post("/api/asset/{id}", studio.edit_asset), web.delete("/api/asset/{id}", studio.delete_asset), web.get("/api/assets", studio.list_assets),
         web.post("/api/take/{id}/asset", studio.asset_from_take), web.post("/api/take/{id}/enlarge", studio.enlarge_take), web.post("/api/render", studio.add_job), web.post("/api/cancel/{id}", studio.cancel),
-        web.delete("/api/take/{id}", studio.delete_take),
+        web.post("/api/take/{id}/continue", studio.continue_take), web.post("/api/takes/delete", studio.delete_takes), web.post("/api/undo", studio.undo),
+        web.get("/download", studio.download_zip), web.get("/merge", studio.download_merged),
         web.post("/api/write", studio.start_write), web.get("/api/write", studio.get_write), web.post("/api/write/stop", studio.stop_write),
         web.get("/media/{name}", file_route(ASSETS)), web.get("/take/{name}", file_route(TAKES))])
     return app
@@ -632,7 +821,7 @@ async def main() -> None:
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", port).start()
     print(f"[studio] http://127.0.0.1:{PORT}  {studio.machine}", flush=True)
-    await asyncio.gather(studio.worker(), studio.watch_machine())
+    await asyncio.gather(studio.worker(), studio.watch_machine(), studio.watch_engine())
 
 
 if __name__ == "__main__":

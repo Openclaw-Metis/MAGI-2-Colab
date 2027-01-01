@@ -3,7 +3,7 @@
 SAVE_TO_DRIVE = True  #@param {type:"boolean"}
 #@markdown 打不開網頁時再勾（例如瀏覽器登入的 Google 帳號和 Colab 不同）。會多給一個有密碼的 cloudflare 網址。
 BACKUP_URL = False  #@param {type:"boolean"}
-#@markdown 閒置幾分鐘後自動關機，省運算單元。0 是不自動關。只在作品存到雲端硬碟時生效。
+#@markdown 閒置幾分鐘後自動關機，省運算單元。0 是不自動關。只在作品存到雲端硬碟時生效，關機前 10 分鐘網頁會倒數提醒。
 AUTO_OFF_MINUTES = 45  #@param {type:"integer"}
 import re, secrets, sys, time, urllib.request
 from pathlib import Path
@@ -22,7 +22,8 @@ if SAVE_TO_DRIVE:
 data.mkdir(parents=True, exist_ok=True)
 
 password = secrets.token_urlsafe(9) if BACKUP_URL else ""
-launch.env.update(STUDIO_DATA=str(data), STUDIO_PASSWORD=password, MAGI2_MODEL=FOLDER)
+saved = "/drive/" in str(data)
+launch.env.update(STUDIO_DATA=str(data), STUDIO_AUTO_OFF=str(AUTO_OFF_MINUTES if saved else 0), STUDIO_PASSWORD=password, MAGI2_MODEL=FOLDER)
 launch.start("ComfyUI", reuse=True)  # ③ 讀進記憶體的模型在這個程序裡，不能重開
 launch.start("提示詞助手")
 launch.start("聲畫台")
@@ -51,7 +52,6 @@ if BACKUP_URL:
         print("沒有拿到備援網址，紀錄在", log)
 
 print("讓這一格繼續執行，Colab 才不會提早斷線。停止它不會中斷出片。")
-saved = "/drive/" in str(data)
 while True:
     time.sleep(20)
     launch.revive()

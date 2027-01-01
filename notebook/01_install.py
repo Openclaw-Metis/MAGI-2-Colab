@@ -1,8 +1,6 @@
 #@title ① 檢查環境並安裝（不符合就停下，不會安裝）
 #@markdown 模型版本。預設是同尺寸裡誤差最低的一版。
 MODEL = "entropack-pe-2.2b"  #@param ["entropack-pe-2.2b", "entropack-pe-1.8b", "qtip2"]
-#@markdown 模型放不進記憶體時仍然安裝。能跑，但每一步都要重讀硬碟：5 秒試片在 A100 標準記憶體約 21 分鐘，L4 約 45 分鐘。
-ALLOW_SLOW = False  #@param {type:"boolean"}
 import base64, hashlib, io, os, shutil, signal, subprocess, sys, zipfile
 from pathlib import Path
 
@@ -25,7 +23,7 @@ def query(field):
     return r.stdout.strip().splitlines()[0] if r and r.returncode == 0 and r.stdout.strip() else ""
 
 if not query("name"):
-    raise SystemExit("沒有顯示卡。請到「執行階段 → 變更執行階段類型」選 G4，再重跑這格。")
+    raise SystemExit("沒有顯示卡。請到「執行階段 → 變更執行階段類型」選 G4 或 A100，再重跑這格。")
 gpu, vram, driver = query("name"), float(query("memory.total")) / 1024, query("driver_version")
 ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
 free = shutil.disk_usage("/content").free / 1e9
@@ -33,10 +31,11 @@ print(f"顯示卡 {gpu}｜顯示記憶體 {vram:.0f} GB｜記憶體 {ram:.0f} GB
 have = (COMFY / "models/diffusion_models" / FOLDER / "model.safetensors.index.json").exists()
 if not have and free < SIZE_GB + 32:
     raise SystemExit(f"硬碟只剩 {free:.0f} GB，這一版連同文字編碼器需要約 {SIZE_GB + 32} GB。請換一台執行階段。")
-if vram + ram < SIZE_GB * 0.93 + 45:  # 放不進記憶體的部分，每一步都要從硬碟重讀
-    print("這台機器的記憶體裝不下整個模型，每一步都要從硬碟重讀，所以比較慢。一次出 4 版最划算，花的時間和 1 版差不多。")
-    if not ALLOW_SLOW:
-        raise SystemExit("建議改選 G4，或 A100 加大量 RAM。真的要用這台，勾選 ALLOW_SLOW 再重跑。沒有安裝任何東西。")
+if vram < 38 or ram < 78:  # 最低是標準記憶體的 A100
+    raise SystemExit("這台機器太小了。請到「執行階段 → 變更執行階段類型」選 G4 或 A100，再重跑這格。沒有安裝任何東西。")
+if ram - 18 < SIZE_GB * 0.93:  # 放不進記憶體的部分，每一步都要從硬碟重讀
+    print("這台可以用。它的記憶體裝不下整個模型，每一步都要從硬碟重讀，5 秒試片約 21 分鐘；一次出 4 版最划算，共約 28 分鐘。")
+    print("想更快可以改選 G4，或 A100 加大量 RAM。")
 
 def run(*cmd):
     r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)

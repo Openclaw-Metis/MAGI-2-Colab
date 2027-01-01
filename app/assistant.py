@@ -44,6 +44,10 @@ def _context(data: dict) -> str:
         lines.append(f"參考素材 {ref['tag']}：用途是{ref.get('role') or '未指定'}。{ref.get('note') or ''}")
         if ref.get("seen"):
             lines.append("  素材內容：" + ref["seen"].replace("\n", "；"))
+        if ref.get("sound"):
+            lines.append("  這段影片的聲音也會給模型參考")
+    if data.get("before"):
+        lines.append("這支片緊接在上一支後面：首圖就是上一支的最後一格。從那個畫面繼續動，不要重演上一支的動作和台詞，人物外觀、場景、光線和聲音的質感都沿用。上一支的提示詞（只供對照）：" + data["before"].replace("\n", "；"))
     if data.get("references"):
         lines.append("提到參考素材時一律用上面的標籤原文（例如 @圖片1），不要發明不存在的標籤")
     else:

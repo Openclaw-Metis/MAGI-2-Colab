@@ -34,7 +34,7 @@ def preload(compute: str, budget: dict) -> dict:
 
 
 def build(job: dict, compute: str, keep_in_ram: bool, budget: dict | None = None) -> dict:
-    """job 的素材欄位都是 ComfyUI input 資料夾裡的檔名，或 (種類, 絕對路徑)。"""
+    """job 的素材欄位都是 ComfyUI input 資料夾裡的檔名，或 (種類, 絕對路徑, 要不要連影片的聲音一起參考)。"""
     width, height = frame_size(job["shape"], job["quality"])
     count = int(job.get("variants", 1))
     still = job.get("still", False)
@@ -60,9 +60,9 @@ def build(job: dict, compute: str, keep_in_ram: bool, budget: dict | None = None
         g["23"] = {"class_type": "LoadAudio", "inputs": {"audio": job["own_sound"]}}
         g["3"]["inputs"]["guide_audio"] = ["23", 0]
     previous = None
-    for i, (kind, path) in enumerate(job.get("references", [])):
+    for i, (kind, path, with_sound) in enumerate(job.get("references", [])):
         node = str(40 + i)
-        g[node] = {"class_type": "MAGI2W4A8ReferenceMedia", "inputs": {f"{kind}_path": path, "include_video_audio": kind == "video"}}
+        g[node] = {"class_type": "MAGI2W4A8ReferenceMedia", "inputs": {f"{kind}_path": path, "include_video_audio": with_sound}}
         if previous:
             g[node]["inputs"]["prev_refs"] = [previous, 0]
         previous = node

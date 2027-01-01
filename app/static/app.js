@@ -12,7 +12,7 @@ const QUALITIES = { draft: "試片", standard: "標準", fine: "精細" };
 const DIMS = { wide: { draft: "640×352", standard: "896×512", fine: "1280×720" }, tall: { draft: "352×640", standard: "512×896", fine: "720×1280" }, square: { draft: "480×480", standard: "672×672", fine: "960×960" } };
 const FAULTS = ["動作太慢或一直停", "肢體變形", "動作重複", "人物長得不一樣", "多出人或東西", "道具跑掉或復原", "運鏡呆板", "方向或位置不對", "聲音雜亂", "對白沒說完", "文字糊掉", "畫風或光線跳掉"];
 
-const S = { slots: { first: null, last: null, sound: null }, refs: [], shape: "wide", mode: "advanced", language: "zh", take: null, marks: [], time: 0, server: null, pending: null };
+const S = { slots: { first: null, last: null, sound: null }, refs: [], shape: "wide", mode: "advanced", language: "zh", take: null, marks: [], time: 0, server: null, pending: null, after: null, no: null, noStill: null, picks: null };
 const assets = new Map();  // 素材都在伺服器上，開網頁時整份拿回來
 
 // ---------- 提示詞解析 ----------
@@ -76,7 +76,7 @@ function promptChanged() {
     return li;
   }));
   drawLanes(p); saveDraft();
-  $("roll").disabled = $("still").disabled = !text.trim();
+  allow();
 }
 
 // ---------- 時間軸 ----------
@@ -151,28 +151,32 @@ $("add-sound").onclick = () => {
 };
 
 // ---------- 素材 ----------
-const refTags = () => { const n = {}; return S.refs.map((r) => { const kind = assets.get(r.id)?.kind || "image"; n[kind] = (n[kind] || 0) + 1; return { ...r, kind, tag: `@${TAG_NAME[kind]}${n[kind]}` }; }); };
+const refTags = () => { const n = {}; return S.refs.map((r) => { const kind = assets.get(r.id)?.kind || r.kind || "image"; n[kind] = (n[kind] || 0) + 1; return { ...r, kind, tag: `@${TAG_NAME[kind]}${n[kind]}` }; }); };
 const USES = { first: { name: "首圖", kinds: ["image"], tip: "影片從這張圖開始" }, last: { name: "尾圖", kinds: ["image"], tip: "影片停在這張圖。實驗功能，建議多試幾個種子" }, sound: { name: "自備聲音", kinds: ["audio"], tip: "保留這段聲音，畫面配合它" }, ref: { name: "參考", kinds: ["image", "video", "audio"], tip: "人物、場景、動作或音色，提示詞裡用 @ 標記叫它" } };
 const kindOf = (f) => f.type.split("/")[0];
 const isUsed = (a, use) => (use === "ref" ? S.refs.some((r) => r.id === a.id) : S.slots[use] === a.id);
 
 // 素材只有一個入口：全部先進素材盒，再從素材盒選用途。同一個素材可以有好幾個用途
 function use(a, as) {
-  if (as !== "ref") { const swap = S.slots[as] && S.slots[as] !== a.id; S.slots[as] = a.id; toast(swap ? `${USES[as].name}換成這個了` : `當${USES[as].name}了`); }
+  const gap = as === "ref" ? S.refs.findIndex((r) => !assets.has(r.id) && r.kind === a.kind) : -1;
+  if (gap >= 0) { Object.assign(S.refs[gap], { id: a.id, use: null }); toast(`補上 ${refTags()[gap].tag} 了`); }  // 補在原來的位置，提示詞裡的標記才不會亂掉
+  else if (as !== "ref") { if (as === "first") S.after = null; const swap = S.slots[as] && S.slots[as] !== a.id; S.slots[as] = a.id; toast(swap ? `${USES[as].name}換成這個了` : `當${USES[as].name}了`); }
   else if (!isUsed(a, as)) { S.refs.push({ id: a.id, role: ROLES[a.kind][0], note: "" }); toast(`當參考了，提示詞裡寫 ${refTags().at(-1).tag}`); }
   else toast("它已經是參考了");
   drawTray();
 }
-function unuse(id, as) { if (as === "ref") S.refs = S.refs.filter((r) => r.id !== id); else S.slots[as] = null; drawTray(); }
+function unuse(id, as) { if (as === "ref") S.refs = S.refs.filter((r) => r.id !== id); else S.slots[as] = null; if (as === "first") S.after = null; drawTray(); }
 async function upload(files) {
-  const fits = [...files].filter((f) => USES.ref.kinds.includes(kindOf(f))); let done = 0;
+  const fits = [...files].filter((f) => USES.ref.kinds.includes(kindOf(f))); let done = 0, cut = "";
   if (!fits.length) return toast("素材盒收圖片、影片和聲音");
   for (const [i, f] of fits.entries()) {
     toast(`正在上傳 ${f.name}${fits.length > 1 ? `（${i + 1}/${fits.length}）` : ""}`, 60000);
     const r = await fetch(`api/asset?kind=${kindOf(f)}&name=${encodeURIComponent(f.name)}`, { method: "POST", body: f });
     if (!r.ok) { toast(`${f.name}：${await r.text()}`, 6000); continue; }
     const a = await r.json(); assets.set(a.id, a); done++; drawBox();
+    if (a.cut_from) cut = `${a.name} 有 ${Math.round(a.cut_from)} 秒，只留前 30 秒，這是模型的上限`;
   }
+  if (cut) return toast(cut, 7000);
   if (done) toast(done > 1 ? `${done} 個都放進素材盒了` : "放進素材盒了");
 }
 const takeIn = (files) => files.length && upload(files).catch(() => toast("上傳中斷了，再試一次", 6000));
@@ -185,7 +189,7 @@ addEventListener("paste", (e) => { if (e.clipboardData.files.length) { e.prevent
 const PLAY = '<svg viewBox="0 0 52 40"><path d="M21 13l13 7-13 7z" fill="#fff"/></svg>';
 const picture = (a) => el("span", { className: "pic", title: a.name || "", style: a.kind === "image" ? `background-image:url(media/${a.file})` : "", innerHTML: a.peaks ? wave(a.peaks, "#f0bf2d") : a.kind === "video" ? PLAY : "" });
 function drawBox() {
-  const list = [...assets.values()].filter((a) => !a.hidden).sort((a, b) => b.created - a.created), tags = refTags();
+  const list = [...assets.values()].sort((a, b) => b.created - a.created), tags = refTags();
   $("box-empty").hidden = list.length > 0;
   $("box-items").replaceChildren(...list.map((a) => {
     const pic = picture(a), tag = tags.find((r) => r.id === a.id)?.tag; if (tag) pic.append(el("em", { textContent: tag }));
@@ -194,17 +198,28 @@ function drawBox() {
       el("button", { type: "button", className: "gone", textContent: "×", title: "從素材盒移除", ariaLabel: `移除 ${a.name}`, onclick: () => discard(a) })));
   }));
 }
+function undoable(text, ids, back) {  // 伺服器會等 8 秒才真的刪檔案
+  toast(text, 7500, "復原", async () => { const { ids: got } = await post("api/undo", { ids }); if (got.length) { await back(); toast("放回來了"); } else toast("太晚了，檔案已經刪掉"); });
+}
 async function discard(a) {
   const on = Object.keys(USES).filter((as) => isUsed(a, as)).map((as) => USES[as].name);
   if (on.length) return toast(`這支片還拿它當${on.join("、")}，先按掉亮著的按鈕才能移除`, 5000);
   const r = await fetch(`api/asset/${a.id}`, { method: "DELETE" }); if (!r.ok) return toast(await r.text(), 6000);
-  a.hidden = true; drawBox(); toast("移除了");
+  assets.delete(a.id); drawTray(); undoable("刪掉了，檔案也會一起刪", [a.id], () => { assets.set(a.id, a); drawTray(); });
 }
 
 function seenBox(a, label) {  // 助手看到、聽到的內容。使用者改過的版本才是寫稿時用的
   const t = el("textarea", { className: "seen", value: a.seen, rows: 3, ariaLabel: `助手看到的${label}` });
   t.onchange = () => { a.seen = t.value; post(`api/asset/${a.id}`, { seen: t.value }).catch(() => {}); };
   return t;
+}
+function refMore(a, i) {  // 參考影片很佔記憶體，可以只用前幾秒；它的聲音預設不給模型聽
+  if (a.kind === "image") return [];
+  const r = S.refs[i], top = Math.floor(a.duration * 2) / 2, n = el("input", { type: "number", min: 2, max: top, step: 0.5, value: r.use || top });
+  n.onchange = () => { const v = clamp(+n.value || top, 2, Math.max(2, top)); n.value = v; r.use = v < top ? v : null; saveDraft(); estimate(); };
+  const box = [...(top > 2 ? [el("label", {}, "用前", n, `秒，全長 ${a.duration.toFixed(1)} 秒`)] : [])];
+  if (a.has_audio && a.kind === "video") { const c = el("input", { type: "checkbox", checked: !!r.sound }); c.onchange = () => { r.sound = c.checked; saveDraft(); estimate(); }; box.push(el("label", { title: "打開後，模型也會參考這段影片裡的聲音" }, c, "也參考它的聲音")); }
+  return box.length ? [el("div", { className: "more" }, ...box)] : [];
 }
 const inUse = () => [...Object.values(S.slots), ...S.refs.map((r) => r.id)].map((id) => assets.get(id)).filter(Boolean);
 
@@ -216,19 +231,24 @@ function drawTray() {  // 格子只顯示這支片用了什麼，要換東西都
   });
   $("ref-slot").classList.toggle("has", S.refs.length > 0); $("ref-empty").hidden = S.refs.length > 0;
   $("refs").replaceChildren(...refTags().map((r, i) => {
-    const a = assets.get(r.id) || { id: r.id }, role = el("select", { ariaLabel: `${r.tag} 的用途` }, ...ROLES[r.kind].map((x) => el("option", { textContent: x, selected: x === r.role })));
+    const a = assets.get(r.id), lost = !a; if (lost) return el("li", {}, picture({ id: r.id }), el("b", { className: "tag", textContent: r.tag }), el("span", { className: "lost", style: "grid-column:3/5", textContent: `${r.name || "素材"} 已經刪掉了，選一個${TAG_NAME[r.kind]}當參考就會補在這裡` }), el("button", { className: "x", type: "button", textContent: "×", ariaLabel: `拿掉 ${r.tag}`, onclick: () => unuse(r.id, "ref") }));
+    const role = el("select", { ariaLabel: `${r.tag} 的用途` }, ...ROLES[r.kind].map((x) => el("option", { textContent: x, selected: x === r.role })));
     role.onchange = () => { S.refs[i].role = role.value; saveDraft(); };
     const note = el("input", { value: r.note || "", placeholder: "例：只要她的臉和外套", ariaLabel: `${r.tag} 的說明` }); note.oninput = () => { S.refs[i].note = note.value; saveDraft(); };
     return el("li", {}, picture(a), el("button", { className: "tag", type: "button", textContent: r.tag, title: "插入提示詞", onclick: () => { const t = $("prompt"); t.setRangeText(r.tag, t.selectionStart, t.selectionEnd, "end"); t.focus(); promptChanged(); } }), role, note,
-      el("button", { className: "x", type: "button", textContent: "×", title: "拿掉，素材還在素材盒", ariaLabel: `拿掉 ${r.tag}`, onclick: () => unuse(r.id, "ref") }), ...(a.seen ? [seenBox(a, r.tag)] : []));
+      el("button", { className: "x", type: "button", textContent: "×", title: "拿掉，素材還在素材盒", ariaLabel: `拿掉 ${r.tag}`, onclick: () => unuse(r.id, "ref") }), ...refMore(a, i), ...(a.seen ? [seenBox(a, r.tag)] : []));
   }));
   $("slot-notes").replaceChildren(...["first", "last", "sound"].map((as) => [assets.get(S.slots[as]), USES[as].name]).filter(([a]) => a?.seen).map(([a, n]) => el("label", {}, `助手${a.kind === "audio" ? "聽" : "看"}到的${n}，可以改`, seenBox(a, n))));
   $("look").hidden = !inUse().some((a) => !a.seen);
-  drawBox(); promptChanged();
+  const past = S.server?.takes.find((t) => t.id === S.after); $("after").hidden = !S.after; $("after-text").textContent = `接在${past ? ` ${clockOf(past)} 那支` : "上一支"}後面拍，從它的最後一格開始`;
+  $("idea").placeholder = S.after ? "接下來發生什麼？例：女孩喝了一口湯，抬頭笑著說「好喝」。" : IDEA;
+  drawBox(); promptChanged(); estimate();
 }
+const IDEA = $("idea").placeholder, clockOf = (t) => new Date(t.created * 1000).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
+$("after-off").onclick = () => { S.after = null; drawTray(); };
 
 // ---------- 提示詞助手 ----------
-const payload = () => ({ prompt: $("prompt").value, idea: $("idea").value, language: S.language, shape: S.shape, seconds: seconds(), first: S.slots.first, last: S.slots.last, sound: S.slots.sound, refs: refTags() });
+const payload = () => ({ prompt: $("prompt").value, idea: $("idea").value, language: S.language, shape: S.shape, seconds: seconds(), first: S.slots.first, last: S.slots.last, sound: S.slots.sound, refs: refTags(), after: S.after });
 async function post(url, body) { const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) }); if (!r.ok) { toast(await r.text(), 6000); throw new Error(url); } return r.json(); }
 async function ask(mode, extra = {}) {
   if (S.pending) { await post("api/write/stop"); return; }
@@ -280,9 +300,24 @@ $("order").onsubmit = (e) => e.preventDefault();
 
 const mins = (s) => (s == null ? "" : s < 60 ? `${Math.round(s)} 秒` : `${Math.floor(s / 60)} 分 ${Math.round(s % 60)} 秒`);
 const about = (s) => (s < 180 ? mins(s) : `${Math.round(s / 60)} 分鐘`);  // 估的時間不寫到秒
+let asking = 0;
 async function estimate() {
-  const q = new URLSearchParams({ shape: S.shape, quality: $("quality").value, seconds: seconds(), fps: $("fps").value, steps: $("steps").value, variants: $("variants").value, refs: S.refs.length });
-  try { const { seconds: s, still } = await (await fetch(`api/estimate?${q}`)).json(); stillCost(s, still); const n = +$("variants").value; $("eta").textContent = s ? `約 ${about(s)}${n > 1 ? `，平均一版 ${about(s / n)}` : ""}` : ""; } catch { $("eta").textContent = ""; }
+  const mine = ++asking; await new Promise((r) => setTimeout(r, 120)); if (mine !== asking) return;  // 拉長度時不必每一格都問
+  try {
+    const { seconds: s, still, no, no_still } = await (await fetch("api/estimate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(order(false)) })).json(); if (mine !== asking) return;
+    S.no = no; S.noStill = no_still; stillCost(s, still); const n = +$("variants").value;
+    $("eta").textContent = s && !no ? `約 ${about(s)}${n > 1 ? `，平均一版 ${about(s / n)}` : ""}` : "";
+  } catch { $("eta").textContent = ""; }
+  allow();
+}
+function allow() {  // 跑不動的組合直接擋下，說明原因，並給一按就改好的做法
+  const empty = !$("prompt").value.trim(), no = S.no; $("roll").disabled = empty || !!no; $("still").disabled = empty || !!S.noStill;
+  $("why").hidden = !no; $("why").replaceChildren(...(no ? [no.why, ...no.options.map((o) => el("button", { type: "button", textContent: o.label, onclick: () => change(o.set) }))] : []));
+}
+function change(set) {
+  for (const k of ["variants", "quality", "fps", "seconds"]) if (k in set) $(k).value = set[k];
+  if (set.ref) S.refs.find((r) => r.id === set.ref).use = set.use;
+  lengthChanged(); drawTray(); saveDraft();
 }
 function stillCost(clip, still) {  // 模型要從硬碟重讀的機器，靜態畫面省不了多少時間，按之前就要說清楚
   const slow = still && still > clip * 0.6; $("still").textContent = slow ? `先看一格（也要約 ${about(still)}）` : "先看一格";
@@ -310,8 +345,8 @@ function drawScreen() {
     }
     const t = watching;
     cap.replaceChildren(el("b", { textContent: `${t.width}×${t.height}` }), ...[`種子 ${t.seed}`, `${t.steps} 步`, `出片花了 ${mins(t.spent)}`].map((x) => el("span", { textContent: x })), el("span", { className: "spacer" }), ...(t.still ? useStill(t) : enlargeBy(t)),
-      el("button", { className: "quiet", textContent: "用這組設定", onclick: () => restore(t) }), Object.assign(el("a", { className: "quiet", textContent: "下載", href: `take/${t.file}?download=1` })),
-      el("button", { className: "quiet", textContent: "刪除", onclick: async () => { if (!confirm("刪掉這支作品？檔案會一起刪除。")) return; await fetch(`api/take/${t.id}`, { method: "DELETE" }); showTake(null); tick(); } }));
+      el("button", { className: "quiet", textContent: "用這組設定", onclick: () => restore(t) }), ...(t.still ? [] : [el("button", { className: "quiet", textContent: "接著拍", title: "從這支的最後一格繼續，人物和聲音沿用", onclick: () => goOn(t).catch(() => {}) })]), ...(chain(t).length > 1 ? [el("a", { className: "quiet", textContent: `前後 ${chain(t).length} 支合併下載`, href: `merge?ids=${chain(t).map((x) => x.id)}` })] : []), Object.assign(el("a", { className: "quiet", textContent: "下載", href: `take/${t.file}?download=1` })),
+      el("button", { className: "quiet", textContent: "刪除", onclick: () => remove([t.id]) }));
     return;
   }
   delete screen.dataset.take;
@@ -327,6 +362,19 @@ function drawScreen() {
   if (bad && st.now - bad.at < 600) { blank("這支沒有出成。", S.shape); cap.replaceChildren(el("span", { className: "bad", textContent: bad.text })); return; }
   const wary = st && !st.machine.tested && !st.takes.length;
   blank(`寫好提示詞按「出片」，這裡會一步一步看到畫面顯影出來。${wary ? "這張顯示卡還沒實測過，第一支請先用試片尺寸、5 秒。" : ""}`, S.shape); cap.replaceChildren();
+}
+function chain(t) { const all = S.server?.takes || [], out = [t]; for (let p = t; p.after && (p = all.find((x) => x.id === p.after)) && !out.includes(p);) out.unshift(p); return out; }
+async function goOn(t) {
+  const { first, voice } = await post(`api/take/${t.id}/continue`); for (const a of [first, voice]) if (a) assets.set(a.id, a);
+  restore(t, true); S.slots = { first: first.id, last: null, sound: null }; S.after = t.id;
+  if (voice) S.refs.push({ id: voice.id, role: "音色", note: "說話的聲音和上一支一樣" });
+  $("seed").value = ""; $("idea").value = ""; $("prompt").value = ""; drawTray(); $("idea").focus();
+  toast(`從最後一格接著拍${voice ? "，上一支的說話聲也放進參考了" : t.assets.sound ? "。上一支用的是自備聲音，要繼續就再放一段" : ""}`, 6000);
+}
+async function remove(ids) {
+  const { ids: gone } = await post("api/takes/delete", { ids }).catch(() => ({ ids: [] })); if (!gone.length) return;
+  if (gone.includes(S.take?.id)) showTake(null); S.picks = S.picks && []; await tick();
+  undoable(`刪了 ${gone.length} 支，檔案也會一起刪`, gone, tick);
 }
 function enlargeBy(t) {  // 不能放大時也留著按鈕並寫明原因，不然使用者找不到這個功能
   const why = t.enlarged ? "這支已經放大過" : t.fps !== 12.5 ? "每秒 12.5 格的片才能放大" : !t.clip ? "這支是舊版出的，沒有留下放大用的資料" : "";
@@ -348,9 +396,12 @@ async function filmstrip(take) {  // 把成片的影格鋪回畫面軌，像真�
 }
 function showTake(t) { S.take = t; S.marks = []; S.frames = null; S.time = 0; takeChanged(); drawNow(); drawScreen(); drawShelf(); }
 function takeChanged() { const film = S.take && !S.take.still; $("mark").hidden = !film; $("revise").hidden = !(film && S.marks.length); drawLanes(film ? parse(S.take.prompt) : undefined); }
-function restore(t) {
-  S.slots = { first: t.assets.first || null, last: t.assets.last || null, sound: t.assets.sound || null }; S.refs = t.refs.map((r) => ({ ...r })); S.shape = t.shape;
-  choose("shape", t.shape); sizes(); $("quality").value = t.quality; $("seconds").value = t.seconds; $("fps").value = t.fps; $("steps").value = t.steps; $("seed").value = t.seed; $("prompt").value = t.prompt; showTake(null); lengthChanged(); drawTray(); toast("設定和種子都放回來了");
+function restore(t, quiet) {
+  const lost = [], known = t.names || {}, have = (id, as) => (!id || assets.has(id) ? id || null : (lost.push(`${as}${known[id]?.name ? `「${known[id].name}」` : ""}`), null));
+  S.slots = { first: have(t.assets.first, "首圖"), last: have(t.assets.last, "尾圖"), sound: have(t.assets.sound, "自備聲音") }; S.refs = t.refs.map((r) => ({ ...r, ...known[r.id] })); S.after = S.slots.first && t.after || null;
+  for (const r of refTags()) if (!assets.has(r.id)) lost.push(`${r.tag}${r.name ? `「${r.name}」` : ""}`); S.shape = t.shape;
+  choose("shape", t.shape); sizes(); $("quality").value = t.quality; $("seconds").value = t.seconds; $("fps").value = t.fps; $("steps").value = t.steps; $("seed").value = t.seed; $("prompt").value = t.prompt; showTake(null); lengthChanged(); drawTray();
+  if (!quiet) toast(lost.length ? `設定和種子放回來了，但 ${lost.join("、")} 已經刪掉，要重新放` : "設定和種子都放回來了", lost.length ? 8000 : 2600);
 }
 $("play").onclick = () => { const v = $("screen").querySelector("video"); if (!v) return toast("先選一支作品"); v.paused ? v.play() : v.pause(); };
 $("mark").onclick = () => {
@@ -364,16 +415,39 @@ $("mark").onclick = () => {
 function drawShelf() {
   const st = S.server; if (!st) return;
   $("queue").replaceChildren(...st.queue.map((j) => el("span", {}, `排隊：${j.enlarge ? "放大 " : ""}${QUALITIES[j.quality]} ${j.still ? "一格" : j.seconds + " 秒"}`, el("button", { className: "quiet", textContent: "拿掉", onclick: () => post(`api/cancel/${j.id}`).then(tick) }))));
-  const key = st.takes.map((t) => t.id).join() + (S.take?.id || ""); if ($("takes").dataset.key === key) return; $("takes").dataset.key = key;
-  $("takes").replaceChildren(...(st.takes.length ? st.takes.map((t) => { const b = el("button", { className: "take", ariaPressed: String(S.take?.id === t.id), title: t.prompt.slice(0, 200) }, el("img", { src: `take/${t.thumb}`, alt: "", loading: "lazy" }), el("span", { textContent: `${new Date(t.created * 1000).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false })} ${t.still ? "一格" : t.enlarged ? "放大 " + (t.duration || t.seconds).toFixed(1) + "s" : (t.duration || t.seconds).toFixed(1) + "s"} ${t.width}×${t.height}` })); b.onclick = () => showTake(S.take?.id === t.id ? null : t); return b; }) : [el("p", { textContent: `出好的片會排在這裡，存在${st.saved_to}。` })]));
+  const picks = S.picks, n = st.takes.length, films = (picks || []).filter((id) => !st.takes.find((t) => t.id === id)?.still).length;
+  $("shelf-title").textContent = n ? `作品 ${n}` : "作品"; $("picked").textContent = picks ? (picks.length ? `選了 ${picks.length} 個，合併時照選的順序接` : "點作品來選") : "";
+  $("pick").hidden = !n; $("pick").textContent = picks ? "完成" : "選取"; $("get-all").hidden = !n || !!picks; $("pick-all").hidden = !picks;
+  $("pick-get").hidden = $("pick-del").hidden = !picks?.length; $("pick-merge").hidden = !(films > 1 && films === picks.length);
+  $("pick-get").href = `download?ids=${picks || ""}`; $("pick-merge").href = `merge?ids=${picks || ""}`;
+  const key = JSON.stringify([st.takes.map((t) => t.id), S.take?.id, picks]); if ($("takes").dataset.key === key) return; $("takes").dataset.key = key;
+  $("takes").replaceChildren(...(n ? st.takes.map((t) => {
+    const at = picks ? picks.indexOf(t.id) : -1, size = `${(t.duration || t.seconds).toFixed(1)}s`;
+    const b = el("button", { type: "button", ariaPressed: String(picks ? at >= 0 : S.take?.id === t.id), title: t.prompt.slice(0, 200) }, el("img", { src: `take/${t.thumb}`, alt: "", loading: "lazy" }), el("span", { textContent: `${clockOf(t)} ${t.still ? "一格" : (t.enlarged ? "放大 " : t.after ? "接 " : "") + size} ${t.width}×${t.height}` }));
+    b.onclick = () => { if (!picks) return showTake(S.take?.id === t.id ? null : t); at >= 0 ? picks.splice(at, 1) : picks.push(t.id); drawShelf(); };
+    return el("div", { className: "take" }, b, ...(at >= 0 ? [el("em", { textContent: at + 1 })] : []), ...(picks ? [] : [el("button", { type: "button", className: "drop-x", textContent: "×", title: "刪掉，檔案也一起刪", ariaLabel: `刪掉 ${clockOf(t)} 的作品`, onclick: () => remove([t.id]) })]));
+  }) : [el("p", { textContent: `出好的片會排在這裡，存在${st.saved_to}。` })]));
 }
+$("pick").onclick = () => { S.picks = S.picks ? null : []; drawShelf(); };
+$("pick-all").onclick = () => { S.picks = S.server.takes.map((t) => t.id).reverse(); drawShelf(); };  // 從最早的開始，合併起來才是拍的順序
+$("pick-del").onclick = () => remove([...S.picks]);
+
+function drawAlert() {
+  const st = S.server, e = st.engine || {}, gb = (x) => Math.round(x / 1e9), off = st.off_in != null && st.off_in < 600;
+  const text = !e.up ? "影片引擎停掉了，正在自動重開。超過三分鐘還沒好，請回筆記本重跑 ④。"
+    : e.state === "loading" ? `正在把模型讀回記憶體，${gb(e.loaded)}／${gb(e.total)} GB。現在也可以按出片，會排在後面。`
+    : off ? `閒置很久了，再 ${Math.floor(st.off_in / 60)}:${String(Math.floor(st.off_in % 60)).padStart(2, "0")} 就自動關機。作品已經存在${st.saved_to}。` : "";
+  $("alert").hidden = !text; $("alert-text").textContent = text; $("alert-stay").hidden = $("alert-all").hidden = !off || !e.up || e.state === "loading"; if (!st.takes.length) $("alert-all").hidden = true;
+}
+$("alert-stay").onclick = () => post("api/stay").then(() => { toast("好，重新計時"); tick(); }).catch(() => {});
 
 // ---------- 輪詢與設定 ----------
-let known = null;
+let known = null, wanted = null;  // wanted：草稿裡的長度可能比滑桿的初始上限長，等機器回報上限再放回去
 async function tick() {
   try {
     const st = await (await fetch("api/state")).json(), m = st.machine, l = st.load, fresh = known && st.takes.filter((t) => !known.has(t.id));
-    S.server = st; drawNow(); known = new Set(st.takes.map((t) => t.id));
+    S.server = st; drawNow(); drawAlert();
+    if (st.max_seconds && +$("seconds").max !== st.max_seconds) { const v = wanted ?? seconds(); $("seconds").max = st.max_seconds; $("seconds").value = v; lengthChanged(); } known = new Set(st.takes.map((t) => t.id));
     $("machine").textContent = l.vram == null ? m.gpu : `${m.gpu}　顯存 ${l.vram}/${m.vram_gb}G　記憶體 ${l.ram}/${m.ram_gb}G　硬碟剩 ${l.disk_free}G　作品存在${st.saved_to}`;
     if (fresh?.length && !S.take) showTake(fresh.at(-1)); else { drawScreen(); drawShelf(); }
     if (fresh?.length) estimate();
@@ -385,11 +459,11 @@ function sizes() { const q = $("quality").value || "draft"; $("quality").replace
 function lengthChanged() { $("seconds-out").textContent = `${seconds()} 秒`; if (!S.take) promptChanged(); estimate(); }
 $("seconds").oninput = lengthChanged; for (const id of ["quality", "fps", "steps", "variants"]) $(id).onchange = () => { estimate(); saveDraft(); };
 $("prompt").oninput = () => { S.review = null; if (S.take) showTake(null); promptChanged(); }; $("idea").oninput = saveDraft;
-let toastTimer; function toast(text, ms = 2600) { const t = $("toast"); t.textContent = text; t.classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), ms); }
-function saveDraft() { localStorage.draft = JSON.stringify({ slots: S.slots, refs: S.refs, shape: S.shape, mode: S.mode, language: S.language, prompt: $("prompt").value, idea: $("idea").value, form: Object.fromEntries(["quality", "seconds", "fps", "steps", "variants", "seed"].map((k) => [k, $(k).value])) }); }
+let toastTimer; function toast(text, ms = 2600, label, act) { const t = $("toast"); t.replaceChildren(text, ...(label ? [el("button", { type: "button", textContent: label, onclick: () => { t.classList.remove("show"); act().catch(() => {}); } })] : [])); t.classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), ms); }
+function saveDraft() { localStorage.draft = JSON.stringify({ slots: S.slots, refs: S.refs, after: S.after, shape: S.shape, mode: S.mode, language: S.language, prompt: $("prompt").value, idea: $("idea").value, form: Object.fromEntries(["quality", "seconds", "fps", "steps", "variants", "seed"].map((k) => [k, $(k).value])) }); }
 
 sizes();
-try { const d = JSON.parse(localStorage.draft); Object.assign(S, { slots: d.slots, refs: d.refs, shape: d.shape, mode: d.mode, language: d.language }); ["shape", "mode", "language"].forEach((k) => choose(k, S[k])); sizes(); for (const [k, v] of Object.entries(d.form)) $(k).value = v; $("prompt").value = d.prompt; $("idea").value = d.idea; } catch { /* 第一次開，沒有草稿 */ }
+try { const d = JSON.parse(localStorage.draft); Object.assign(S, { slots: d.slots, refs: d.refs, after: d.after || null, shape: d.shape, mode: d.mode, language: d.language }); ["shape", "mode", "language"].forEach((k) => choose(k, S[k])); sizes(); for (const [k, v] of Object.entries(d.form)) $(k).value = v; $("prompt").value = d.prompt; $("idea").value = d.idea; wanted = +d.form.seconds; } catch { /* 第一次開，沒有草稿 */ }
 try { for (const a of await (await fetch("api/assets")).json()) assets.set(a.id, a); } catch { /* 連不上時 tick 會說明 */ }
 for (const k of Object.keys(S.slots)) if (!assets.has(S.slots[k])) S.slots[k] = null;  // 換了機器，舊素材就不在了
 S.refs = S.refs.filter((r) => assets.has(r.id));

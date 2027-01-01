@@ -83,6 +83,30 @@ def revive() -> None:
         if not _pid(name):
             print(f"{name} 停掉了，正在重開。最後的紀錄：\n{tail(name, 800)}")
             start(name)
+            if name == "ComfyUI":
+                reload_model()
+
+
+def reload_model() -> None:
+    """ComfyUI 重開後，記憶體裡的模型就沒了。先讀回來，下一支片才不必從頭載入。進度看得到，在聲畫台的網頁上。"""
+    try:
+        wait("ComfyUI")
+        job = order_preload(env.get("MAGI2_MODEL", ""))
+        print("正在把模型讀回記憶體，網頁上看得到進度" if job else "這台機器不預先讀取模型，下一支片會自己載入")
+    except (SystemExit, OSError, ValueError, KeyError) as e:  # 看管的迴圈不能因為這一步停掉，20 秒後會再檢查一次
+        print("模型沒有預先讀回來，下一支片會自己載入：", e)
+
+
+def order_preload(model: str) -> str | None:
+    """請 ComfyUI 開始讀模型，回傳工作編號。不支援的版本或記憶體太小的機器回傳 None。"""
+    os.environ["MAGI2_MODEL"] = model  # graph 在第一次匯入時讀它
+    import graph
+    import machine
+
+    here = machine.read()
+    if not model.startswith("entropack") or not here["keep"]:
+        return None
+    return ask("8188/api/prompt", {"prompt": graph.preload(here["compute"], machine.budget(here, machine.FIRST_JOB))})["prompt_id"]
 
 
 def free_ram() -> float:
@@ -93,18 +117,11 @@ def free_ram() -> float:
 
 def preload(model: str) -> None:
     """把模型讀進 ComfyUI 的記憶體。中途停止這一格也沒關係，已經讀好的部分照樣會用到。"""
-    env["MAGI2_MODEL"] = os.environ["MAGI2_MODEL"] = model
-    import graph
-    import machine
-
-    here = machine.read()
-    if not model.startswith("entropack"):
-        return print("這個模型版本不支援預先讀取，直接執行 ④ 就好。")
-    if not here["keep"]:
-        return print(f"這台機器只有 {here['ram_gb']:.0f} GB 記憶體，要留給提示詞助手，所以不預先讀取。直接執行 ④ 就好。")
+    env["MAGI2_MODEL"] = model
     start("ComfyUI", reuse=True)
     wait("ComfyUI")
-    job = ask("8188/api/prompt", {"prompt": graph.preload(here["compute"], machine.budget(here, machine.FIRST_JOB))})["prompt_id"]
+    if not (job := order_preload(model)):
+        return print("這個模型版本或這台機器不支援預先讀取，直接執行 ④ 就好。")
     try:
         while True:
             time.sleep(2)
@@ -119,4 +136,6 @@ def preload(model: str) -> None:
     if past[job]["status"]["status_str"] != "success":
         print(tail("ComfyUI", 1500))
         return print("沒有讀完，原因在上面。不影響使用，直接執行 ④，第一支片會自己載入。")
-    print("整個模型都在記憶體裡了，接著執行 ④。" if here["fits"] else "能放的都放進記憶體了，這台機器裝不下整個模型，其餘會在出片時從硬碟讀。接著執行 ④。")
+    import machine
+
+    print("整個模型都在記憶體裡了，接著執行 ④。" if machine.read()["fits"] else "能放的都放進記憶體了，這台機器裝不下整個模型，其餘會在出片時從硬碟讀。接著執行 ④。")
