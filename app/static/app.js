@@ -282,7 +282,11 @@ const mins = (s) => (s == null ? "" : s < 60 ? `${Math.round(s)} 秒` : `${Math.
 const about = (s) => (s < 180 ? mins(s) : `${Math.round(s / 60)} 分鐘`);  // 估的時間不寫到秒
 async function estimate() {
   const q = new URLSearchParams({ shape: S.shape, quality: $("quality").value, seconds: seconds(), fps: $("fps").value, steps: $("steps").value, variants: $("variants").value, refs: S.refs.length });
-  try { const { seconds: s } = await (await fetch(`api/estimate?${q}`)).json(); const n = +$("variants").value; $("eta").textContent = s ? `約 ${about(s)}${n > 1 ? `，平均一版 ${about(s / n)}` : ""}` : ""; } catch { $("eta").textContent = ""; }
+  try { const { seconds: s, still } = await (await fetch(`api/estimate?${q}`)).json(); stillCost(s, still); const n = +$("variants").value; $("eta").textContent = s ? `約 ${about(s)}${n > 1 ? `，平均一版 ${about(s / n)}` : ""}` : ""; } catch { $("eta").textContent = ""; }
+}
+function stillCost(clip, still) {  // 模型要從硬碟重讀的機器，靜態畫面省不了多少時間，按之前就要說清楚
+  const slow = still && still > clip * 0.6; $("still").textContent = slow ? `先看一格（也要約 ${about(still)}）` : "先看一格";
+  $("still").title = slow ? "這台機器的時間幾乎都花在從硬碟讀模型，只出一格省不了多少，直接出片比較划算" : "先生成靜態畫面，確認構圖和風格";
 }
 
 // ---------- 螢幕 ----------
