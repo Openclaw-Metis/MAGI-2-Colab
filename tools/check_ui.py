@@ -8,7 +8,7 @@ with sync_playwright() as p:
         g.set_default_timeout(15000); g.on("pageerror",lambda e:print("JS錯誤",e)); g.goto(U,timeout=60000,wait_until="domcontentloaded"); g.wait_for_timeout(1500); return g
     def busy(g):  # 假裝有一支正在出
         def fake(route):
-            r=route.fetch(); d=r.json(); d.update(job=dict(id="x",prompt="【畫面過程】\n0.0–5.0 秒\n測試",stage="顯影",step=3,steps=8,progress=.42,eta=742,began=d["now"]-600,quality="standard",still=False,seconds=15,variants=4,shape="wide"),queue=[dict(id="y",quality="draft",still=True,seconds=5)]); route.fulfill(response=r,json=d)
+            r=route.fetch(); d=r.json(); d.update(job=dict(id="x",stage="顯影",step=3,steps=8,progress=.42,eta=742,began=d["now"]-600,quality="standard",still=False,seconds=15,variants=4,shape="wide"),queue=[dict(id="y",quality="draft",still=True,seconds=5)]); route.fulfill(response=r,json=d)
         g.route("**/api/state",fake)
     g=page(1440,900)
     def say(t): d=g.evaluate("JSON.parse(localStorage.draft||'{}')"); print(t,"|",g.locator("#toast").inner_text(),"| 盒",g.locator("#box-items li").count(),"| 格",[k for k,v in (d.get('slots') or {}).items() if v],[r['role'] for r in d.get('refs') or []],"| 亮",g.locator(".put [aria-pressed=true]").all_inner_texts())
@@ -29,10 +29,8 @@ with sync_playwright() as p:
         for n in ("當尾圖","當參考圖","放進素材盒","當首圖"): g.get_by_role("button",name=n,exact=True).first.click(); g.wait_for_timeout(700); say(n)
         g.reload(); g.wait_for_timeout(1500); say("重新整理")
         busy(g); g.locator(".take").last.click(); g.wait_for_timeout(1800); g.screenshot(path="n2.png"); print("進度列",g.locator("#now").inner_text().replace("\n"," ")); g.click("#now-look"); g.wait_for_timeout(400); print("回到預覽",g.locator("#now-back").is_hidden())
-        g.click("#now-script"); print("正在出的提示詞",g.locator("#script-text").inner_text()[:20]); g.click("#script-close")
-        g.locator(".take").last.click(); g.wait_for_timeout(500); g.get_by_role("button",name="看提示詞",exact=True).last.click(); g.click("#script-copy"); g.wait_for_timeout(300); print("成片的提示詞",g.locator("#script-text").inner_text()[:20],"|",g.locator("#script-copy").inner_text()); g.screenshot(path="n3.png"); g.click("#script-close")
     except Exception as e: print("停在",str(e)[:600]); g.screenshot(path="nerr.png")
     g=page(390,844); B=lambda t,n:g.locator("#box-items li",has_text=t).get_by_role("button",name=n,exact=True)
     for t,n in (("a.png","首圖"),("b.png","參考"),("s.wav","自備聲音")): B(t,n).click()
-    busy(g); g.wait_for_timeout(2000); g.screenshot(path="nm.png",full_page=True); g.click("#now-script"); g.wait_for_timeout(300); g.screenshot(path="nm2.png"); g.click("#script-close"); print("橫向溢出",g.evaluate("document.documentElement.scrollWidth-innerWidth"))
+    busy(g); g.wait_for_timeout(2000); g.screenshot(path="nm.png",full_page=True); print("橫向溢出",g.evaluate("document.documentElement.scrollWidth-innerWidth"))
     b.close()

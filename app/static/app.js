@@ -290,14 +290,6 @@ function stillCost(clip, still) {  // 模型要從硬碟重讀的機器，靜態
 }
 
 // ---------- 螢幕 ----------
-function showScript(title, text) {  // 只看不改，輸入框裡正在寫的稿不受影響
-  $("script-title").textContent = title; $("script-text").textContent = text; $("script-copy").textContent = "複製"; $("script").showModal();
-  $("script-copy").onclick = async () => {
-    try { await navigator.clipboard.writeText(text); $("script-copy").textContent = "複製好了"; }
-    catch { getSelection().selectAllChildren($("script-text")); $("script-copy").textContent = "已選起來，請自己複製"; }
-  };
-}
-$("script-close").onclick = () => $("script").close();
 function drawNow() {  // 正在出的片永遠看得到，不管畫面上開著什麼
   const st = S.server, job = st?.job; $("now").hidden = !job; if (!job) return;
   const part = job.progress || 0, n = st.queue.length;
@@ -307,7 +299,6 @@ function drawNow() {  // 正在出的片永遠看得到，不管畫面上開著�
   $("now-back").hidden = !S.take;
 }
 $("now-look").onclick = () => { if (S.take) showTake(null); $("monitor").scrollIntoView({ block: "center", behavior: "smooth" }); };
-$("now-script").onclick = () => S.server?.job && showScript("正在出的這支", S.server.job.prompt);
 $("now-stop").onclick = () => S.server?.job && post(`api/cancel/${S.server.job.id}`).then(() => toast("正在取消")).catch(() => {});
 function drawScreen() {
   const st = S.server, job = st?.job, screen = $("screen"), cap = $("caption"), watching = S.take;
@@ -319,7 +310,7 @@ function drawScreen() {
     }
     const t = watching;
     cap.replaceChildren(el("b", { textContent: `${t.width}×${t.height}` }), ...[`種子 ${t.seed}`, `${t.steps} 步`, `出片花了 ${mins(t.spent)}`].map((x) => el("span", { textContent: x })), el("span", { className: "spacer" }), ...(t.still ? useStill(t) : enlargeBy(t)),
-      el("button", { className: "quiet", textContent: "看提示詞", onclick: () => showScript("這支的提示詞", t.prompt) }), el("button", { className: "quiet", textContent: "用這組設定", onclick: () => restore(t) }), Object.assign(el("a", { className: "quiet", textContent: "下載", href: `take/${t.file}?download=1` })),
+      el("button", { className: "quiet", textContent: "用這組設定", onclick: () => restore(t) }), Object.assign(el("a", { className: "quiet", textContent: "下載", href: `take/${t.file}?download=1` })),
       el("button", { className: "quiet", textContent: "刪除", onclick: async () => { if (!confirm("刪掉這支作品？檔案會一起刪除。")) return; await fetch(`api/take/${t.id}`, { method: "DELETE" }); showTake(null); tick(); } }));
     return;
   }
