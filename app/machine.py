@@ -119,6 +119,8 @@ def room(m: dict, job: dict) -> tuple[float, float]:
     # 一步運算要用的顯示記憶體：單支是節點作者量的公式，多支是在 A100 上五支一起出量到的
     working = 3.5 + 0.21 * tokens if clips == 1 else 4.0 + 0.092 * tokens * clips
     spare = m["vram_gb"] - working - (4.5 if clips == 1 else 8) - (24 if m["shares_card"] else 0)  # 配置器的碎片、搬運中的權重，以及同時在卡上的助手
+    if m["fits"]:  # 顯示卡上的部分每支片都要重讀硬碟，記憶體裡的會留著，所以只把記憶體放不下的那一點放到卡上
+        spare = min(spare, max(8.0, MODEL_GB - 6 - ram))
     return ram, float(int(spare)) if working < m["vram_gb"] / 2 and spare >= 8 else 0.0
 
 
