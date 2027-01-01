@@ -211,6 +211,25 @@ class StudioMatchLook:
         return (torch.from_numpy(match_look(frames, first, last)),)
 
 
+def spare_ram() -> None:
+    """把上一支片用過、已經沒有內容的鎖定記憶體還給系統。不還的話，每出一支就少留約 10 GB 的模型在記憶體裡，每一步多讀十幾秒硬碟。"""
+    import ctypes
+    import gc
+
+    import psutil
+    import torch
+
+    before = psutil.virtual_memory().available
+    gc.collect()
+    if hasattr(torch._C, "_host_emptyCache"):
+        torch._C._host_emptyCache()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except OSError:
+        pass
+    print(f"[studio] 收回記憶體 {(psutil.virtual_memory().available - before) / 2**30:.1f} GB", flush=True)
+
+
 class StudioSampler:
     """原本的 MAGI2Sampler，加上固定首圖和尾圖的做法。兩者都沒有時完全等於原節點。"""
 
@@ -228,6 +247,7 @@ class StudioSampler:
         import nodes
 
         run, latent = nodes.NODE_CLASS_MAPPINGS["MAGI2Sampler"]().sample, kwargs["latent_image"]
+        spare_ram()
         last, first = latent.get("studio_last"), latent.get("first_frame") is not None
         seconds, fps = float(latent["seconds"]), float(latent["fps"])
         if last is None and not first or not seconds:

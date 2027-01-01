@@ -79,6 +79,7 @@ class Studio:
         self.wake = asyncio.Event()
         self.last_seen = time.time()
         self.machine = {"gpu": "", "vram_gb": 0.0, "compute": "BF16 (Exact)", "keep": False, "shares_card": False}
+        self.events = None
         self.load = {}
         self.http: aiohttp.ClientSession | None = None
 
@@ -241,7 +242,10 @@ class Studio:
                     nodes = answer.get("node_errors") or {}
                     detail = "；".join(e.get("details") or e.get("message", "") for n in nodes.values() for e in n.get("errors", []))
                     raise RuntimeError(detail or json.dumps(answer.get("error", answer), ensure_ascii=False))
-            pid = answer["prompt_id"]
+            pid = job["prompt_id"] = answer["prompt_id"]
+            self.events = ws
+            if job.get("cancelled"):  # 還在送出時就按了取消
+                await self.drop(pid)
             async for msg in ws:
                 if msg.type is not aiohttp.WSMsgType.TEXT:
                     if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
@@ -262,6 +266,8 @@ class Studio:
                     raise RuntimeError("已取消")
                 elif kind == "execution_success":
                     break
+        if job.get("cancelled"):
+            raise RuntimeError("已取消")
         async with self.http.get(f"{COMFY}/history/{pid}") as r:
             outputs = (await r.json()).get(pid, {}).get("outputs", {})
         files = [COMFY_DIR / "output" / f.get("subfolder", "") / f["filename"]
@@ -298,12 +304,20 @@ class Studio:
         self.takes[tid] = take
         save_json(TAKES / f"{tid}.json", take)
 
+    async def drop(self, pid: str) -> None:
+        """還在 ComfyUI 排隊的就移出，正在算的就中斷。只針對這一支，才不會停到別的工作。"""
+        for path, body in (("queue", {"delete": [pid]}), ("interrupt", {"prompt_id": pid})):
+            async with self.http.post(f"{COMFY}/{path}", json=body):
+                pass
+        if self.events:
+            await self.events.close()  # 移出排隊的工作不會再有任何通知
+
     async def cancel(self, request: web.Request) -> web.Response:
         jid = request.match_info["id"]
         if self.job and self.job["id"] == jid:
             self.job["cancelled"] = True
-            async with self.http.post(f"{COMFY}/interrupt"):
-                pass
+            if self.job.get("prompt_id"):
+                await self.drop(self.job["prompt_id"])
         self.queue = [j for j in self.queue if j["id"] != jid]
         return web.json_response({"ok": True})
 
