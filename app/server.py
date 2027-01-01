@@ -306,9 +306,8 @@ class Studio:
 
     async def drop(self, pid: str) -> None:
         """還在 ComfyUI 排隊的就移出，正在算的就中斷。只針對這一支，才不會停到別的工作。"""
-        for path, body in (("queue", {"delete": [pid]}), ("interrupt", {"prompt_id": pid})):
-            async with self.http.post(f"{COMFY}/{path}", json=body):
-                pass
+        async with self.http.post(f"{COMFY}/api/jobs/{pid}/cancel"):
+            pass
         if self.events:
             await self.events.close()  # 移出排隊的工作不會再有任何通知
 
