@@ -18,19 +18,17 @@
 <main class="bench">
   <section class="desk" aria-label="素材與提示詞">
     <div class="tray" id="tray">
-      <h2>素材<small>都不放就是純文字出片</small></h2>
+      <header><h2>素材盒<small>都不用就是純文字出片</small></h2><button type="button" class="do small" id="box-add">上傳檔案</button></header>
+      <p id="box-empty">圖片、影片、聲音都先放到這裡，可以一次拖進來好幾個，也能直接貼上。放好再選它當首圖、尾圖、參考或自備聲音。</p>
+      <ul class="kit" id="box-items"></ul>
+      <h3>這支片會用到</h3>
       <div class="slots">
-        <button class="slot" data-slot="first" data-kind="image"><span>首圖</span></button>
-        <button class="slot" data-slot="last" data-kind="image"><span>尾圖<i>實驗</i></span></button>
-        <button class="slot wide" data-slot="sound" data-kind="audio"><span>自備聲音</span></button>
+        <div class="slot" data-slot="first"><span>首圖</span></div>
+        <div class="slot" data-slot="last"><span>尾圖<i>實驗</i></span></div>
+        <div class="slot wide" data-slot="sound"><span>自備聲音</span></div>
+        <div class="slot ref-slot" id="ref-slot"><span id="ref-empty">參考<i>人物、場景、動作、音色</i></span><ul class="refs" id="refs"></ul></div>
       </div>
       <div id="slot-notes"></div>
-      <ul class="refs" id="refs"></ul>
-      <button class="add-ref" id="add-ref">加參考素材（人物、場景、動作、音色）</button>
-      <section class="box" id="box" aria-label="素材盒">
-        <header><button type="button" id="box-head" aria-expanded="false" aria-controls="box-items"><b id="box-title">素材盒</b><small id="box-count"></small></button><button type="button" class="quiet" id="box-add">上傳檔案</button></header>
-        <ul id="box-items" hidden></ul>
-      </section>
       <button class="quiet" id="look" hidden>請助手先看過素材</button>
     </div>
 
