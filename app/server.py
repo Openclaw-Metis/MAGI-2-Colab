@@ -519,9 +519,10 @@ def password_gate():
         if hmac.compare_digest(request.cookies.get("studio", ""), token):
             return await handler(request)
         message = ""
-        if request.method == "POST" and request.path == "/login":
+        by_form, by_link = request.method == "POST" and request.path == "/login", request.method == "GET" and "key" in request.query
+        if by_form or by_link:  # 連結可以直接帶密碼：https://…/?key=密碼。驗過就轉走，網址列不會留著它
             wrong[:] = [t for t in wrong if time.time() - t < 300]
-            given = str((await request.post()).get("password", ""))
+            given = str((await request.post()).get("password", "")) if by_form else request.query["key"]
             if len(wrong) >= 8:
                 message = "錯太多次了，五分鐘後再試"
             elif hmac.compare_digest(given.encode(), PASSWORD.encode()):

@@ -75,7 +75,7 @@ if BACKUP_URL:
         time.sleep(1)
         found = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", open("/content/cloudflared.log").read())
         if found:
-            print("備援網址：", found[0], "　密碼：", password)
+            print("備援網址（含密碼，不要轉傳）：", f"{found[0]}/?key={password}")
             break
     else:
         print("沒有拿到備援網址，紀錄在 /content/cloudflared.log")
