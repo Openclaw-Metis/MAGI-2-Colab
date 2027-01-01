@@ -197,8 +197,10 @@ function drawBox() {
   const aimAt = S.target && PLACES[S.target], list = shelfOf(S.target), open = !!aimAt || (S.boxOpen && list.length > 0);
   $("box").classList.toggle("aim", !!aimAt); $("box-head").ariaExpanded = String(open);
   $("box-title").textContent = aimAt ? `選一個放進${aimAt.name}` : "素材盒"; $("box-count").textContent = aimAt ? "不選了" : list.length ? `${list.length} 個，${open ? "收起" : "打開"}` : "一次上傳多個，再放進格子";
-  $("box-add").textContent = aimAt ? "上傳新的" : "上傳檔案"; $("box-items").hidden = !open;
-  $("box-items").replaceChildren(...(open ? list.map((a) => {
+  $("box-add").hidden = !!aimAt; $("box-items").hidden = !open;
+  document.querySelectorAll(".slot").forEach((b) => b.classList.toggle("aimed", b.dataset.slot === S.target)); $("add-ref").classList.toggle("aimed", S.target === "ref");
+  const fresh = aimAt ? [el("li", {}, el("button", { type: "button", className: "item fresh", textContent: "上傳新的", onclick: () => pickFile(S.target) }))] : [];
+  $("box-items").replaceChildren(...fresh, ...(open ? list.map((a) => {
     const used = usedAs(a.id), pic = el("span", { className: "pic", style: a.kind === "image" ? `background-image:url(media/${a.file})` : "", innerHTML: a.peaks ? wave(a.peaks, "#f0bf2d") : a.kind === "video" ? '<svg viewBox="0 0 52 40"><path d="M21 13l13 7-13 7z" fill="#fff"/></svg>' : "" });
     if (used.length) pic.append(el("em", { textContent: used.join("、") }));
     const name = el("span", { className: "name", textContent: a.name, title: a.name }), long = el("small", { textContent: clock(a.duration) });
@@ -332,7 +334,7 @@ const useStill = (t) => [["first", "當首圖"], ["last", "當尾圖"], ["ref", 
   const a = await post(`api/take/${t.id}/asset`); assets.set(a.id, a); S.boxOpen = true;
   if (where) place(a, where); else { drawBox(); toast("放進素材盒了"); }
 } }));
-function blank(text, shape) { const s = $("screen"); if (s.dataset.blank === text + shape && s.querySelector(".frame")) return; s.dataset.blank = text + shape; s.replaceChildren(el("div", { className: "frame", textContent: text, style: `aspect-ratio:${{ wide: "16/9", tall: "9/16", square: "1" }[shape || "wide"]}` })); }
+function blank(text, shape) { const s = $("screen"); if (s.dataset.blank === text + shape && s.querySelector(".frame")) return; s.dataset.blank = text + shape; s.replaceChildren(el("div", { className: "frame", textContent: text, style: `--ratio:${{ wide: "16/9", tall: "9/16", square: "1" }[shape || "wide"]}` })); }
 
 async function filmstrip(take) {  // 把成片的影格鋪回畫面軌，像真的底片
   const c = el("canvas", { width: 1120, height: 48 }), v = el("video", { src: `take/${take.file}`, muted: true, preload: "auto" }), g = c.getContext("2d");

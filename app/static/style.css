@@ -70,6 +70,8 @@ textarea::placeholder,input::placeholder{color:#6b7870}
 #box-items .pic em{position:absolute;left:0;bottom:0;background:#161c1acc;color:#fff;font-style:normal;font-size:12px;padding:0 6px;border-radius:0 5px 0 0}
 #box-items .name{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:4px}
 #box-items small{color:var(--soft)}
+.aimed{border-color:var(--leader)!important;border-style:solid!important}
+#box-items .fresh{height:72px;border:1px dashed var(--leader);border-radius:5px;color:var(--leader);text-align:center;font-size:15px}
 #box-items button.item:hover .pic{outline:2px solid var(--leader)}
 .put{display:flex;gap:4px;margin-top:4px}
 .put button{flex:1;padding:4px 0;border:1px solid #8b9a90;border-radius:4px;background:none;font-size:12.5px;white-space:nowrap}
@@ -87,9 +89,9 @@ textarea::placeholder,input::placeholder{color:#6b7870}
 .notes button{border:0;background:none;padding:0;color:var(--leader);text-decoration:underline;text-underline-offset:3px}
 
 .monitor{background:var(--rubber);flex:1;min-height:280px;display:flex;flex-direction:column;position:relative}
-.screen{flex:1;min-height:0;position:relative;display:grid;place-items:center}
+.screen{container-type:size;flex:1;min-height:0;position:relative;display:grid;place-items:center}
 .screen video,.screen img{position:absolute;inset:14px;width:calc(100% - 28px);height:calc(100% - 28px);object-fit:contain}
-.screen .frame{border:1px solid #3c4843;color:#9aa8a0;display:grid;place-items:center;text-align:center;max-width:80%;max-height:calc(100% - 28px);height:calc(100% - 28px);padding:16px;font-size:15px}
+.screen .frame{border:1px solid #3c4843;color:#9aa8a0;display:grid;place-items:center;text-align:center;aspect-ratio:var(--ratio);width:min(80cqw,calc((100cqh - 28px)*var(--ratio)));padding:16px;font-size:15px}
 .caption{color:#c5cfc8;font-size:13.5px;padding:0 16px 10px;min-height:32px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
 .caption b{color:#fff;font-weight:500}
 .caption .quiet{color:#9fd3b9}
