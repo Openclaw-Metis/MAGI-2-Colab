@@ -1,5 +1,6 @@
 """實測腳本：聲畫台啟動後，在同一台機器依序出片，把時間和記憶體記到 results.jsonl。中斷後重跑會跳過做完的。
-用法：python bench.py 資料夾 cold warm first firstlast …（第一個要先跑 cold，其他測試的圖片和聲音取自它）"""
+用法：python bench.py 資料夾 [--polite] cold warm first firstlast …
+第一個要先跑 cold，其他測試的圖片和聲音取自它。--polite 會等沒人使用滿五分鐘才出片，中途有人排隊就讓出。"""
 import json
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import psutil
 API = "http://127.0.0.1:8190/"
 WORK = Path(sys.argv[1])
 LOG = WORK / "results.jsonl"
+POLITE = "--polite" in sys.argv
 PROMPTS = json.loads((Path(__file__).parent / "bench_prompts.json").read_text(encoding="utf-8"))
 uploaded: dict[str, str] = {}
 
@@ -55,6 +57,11 @@ def asset(name: str) -> str:
     return uploaded[name]
 
 
+def wait_for_quiet(seconds: int = 300) -> None:
+    while call("api/idle")["idle"] < seconds:
+        time.sleep(10)
+
+
 def order(prompt: str, **more) -> dict:
     return {"prompt": PROMPTS[prompt], "shape": "wide", "quality": "draft", "seconds": 5, "fps": 12.5, "steps": 8, "seed": 42, "refs": [], **more}
 
@@ -81,16 +88,25 @@ TESTS = {
 
 WORK.mkdir(parents=True, exist_ok=True)
 done = {json.loads(line)["name"] for line in LOG.read_text().splitlines()} if LOG.exists() else set()
-for name in sys.argv[2:]:
+for name in [a for a in sys.argv[2:] if not a.startswith("--")]:
     if name in done:
         continue
     known = {t["id"] for t in call("api/state")["takes"]}
+    if POLITE:
+        wait_for_quiet()
     read0, began, peak, stages = psutil.disk_io_counters().read_bytes, time.time(), [0, 0], []
-    call("api/render", TESTS[name]())
+    mine = call("api/render", TESTS[name]())["id"]
     while True:
         time.sleep(1)
         state = call("api/state")
         job = state["job"]
+        if POLITE and job and job["id"] == mine and any(j["id"] != mine for j in state["queue"]) and job.get("progress", 0) < 0.8:
+            call(f"api/cancel/{mine}", {})  # 有人在排隊就先讓，等機器空下來再從頭跑
+            print(name, "讓出", flush=True)
+            wait_for_quiet()
+            known, began, stages = {t["id"] for t in call("api/state")["takes"]}, time.time(), []
+            mine = call("api/render", TESTS[name]())["id"]
+            continue
         peak = [max(peak[0], state["load"].get("vram") or 0), max(peak[1], state["load"].get("ram") or 0)]
         if job and (not stages or stages[-1][1:] != [job.get("stage"), job.get("step")]):
             stages.append([round(time.time() - began, 1), job.get("stage"), job.get("step")])
