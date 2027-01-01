@@ -4,7 +4,7 @@
 
 MAGI-2 一次生成畫面和立體聲，所以聲畫台的中心是一條聲畫時間軸：每段畫面、對白、音效、環境聲和音樂都排在同一把時間尺上，拖動時間軸就是在改提示詞。
 
-> **僅限非商業用途。** MAGI-2 採 MAGI Model Community License，模型和生成的影片都不能用於商業。詳見[授權與來源](#授權與來源)。
+> **僅限非商業用途。** 這個專案依 [MAGI Model Community License Agreement v1.0](LICENSE) 釋出，和 MAGI-2 相同。模型、這裡的程式和生成的影片都不能用於商業，生成的影片也不能拿去訓練其他模型。MAGI 素材 Copyright © 2026 SANDAI PTE. LIMITED。詳見[授權與來源](#授權與來源)和 [NOTICE](NOTICE)。
 
 ## 開始使用
 
@@ -119,7 +119,14 @@ MAGI-2 一次生成畫面和立體聲，所以聲畫台的中心是一條聲畫�
 
 ## 授權與來源
 
-這個專案只包含操作介面和筆記本，不包含任何模型權重。執行時會從原作者的位置下載下列元件，各自依其授權：
+這個專案依 [MAGI Model Community License Agreement v1.0](LICENSE) 釋出，條款全文在 `LICENSE`，標示在 [`NOTICE`](NOTICE)。MAGI 素材 Copyright © 2026 SANDAI PTE. LIMITED. All rights reserved.
+
+- **只能非商業使用。** 模型、這裡的程式和成片都算在內。商業用途要另外向 Sand.ai 取得書面授權。
+- **成片不能拿去訓練或改進其他 AI 模型**（條款 V.2）。
+- **轉傳時要附上 `LICENSE` 和 `NOTICE`**，也要遵守條款附件一的使用規範，例如沒有本人同意，不能生成認得出來的真人。
+- **我們加的部分：** 筆記本、網頁介面，以及 `app/comfy_node/` 裡固定首尾圖、預先讀取和收尾的節點。它們改變了原節點固定圖片時的取樣做法，不是 MAGI-2 官方的內容。
+
+這裡不包含任何模型權重。執行時會從原作者的位置下載下列元件，各自依其授權：
 
 | 元件 | 來源 | 授權 |
 |---|---|---|
@@ -133,6 +140,6 @@ MAGI-2 一次生成畫面和立體聲，所以聲畫台的中心是一條聲畫�
 | 聽聲音的 Whisper large-v3-turbo | [openai/whisper-large-v3-turbo](https://huggingface.co/openai/whisper-large-v3-turbo) | MIT |
 | Qwen3.5-27B、Wan2.2 VAE、εar-VAE | Alibaba Cloud、Alibaba Wan Team、εar-VAE 作者 | Apache-2.0 |
 
-MAGI model is released under the MAGI Model Community License Agreement. Copyright © 2026 SANDAI PTE. LIMITED.
+The MAGI model is released under the MAGI Model Community License Agreement. Copyright © 2026 SANDAI PTE. LIMITED.
 
 尾圖的編碼方式參考了 [mamad8c/ComfyUI-MAGI2-Mamad](https://github.com/mamad8c/ComfyUI-MAGI2-Mamad) 說明文件裡的做法，程式是自行撰寫的。本專案與 Sand.ai 無關，也未獲其背書。

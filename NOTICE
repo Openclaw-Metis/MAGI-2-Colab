@@ -1,0 +1,22 @@
+The MAGI model is released under the MAGI Model Community License Agreement. Copyright © 2026 SANDAI PTE. LIMITED. To the maximum extent permitted by law, the licensor shall not be liable for any claims, damages or other liability arising out of the use of this model, whether in contract, tort or otherwise.
+
+This repository is an unofficial, non-commercial Colab notebook and web interface for running a quantized
+(Per-Expert EntroPack) modification based on the MAGI model. It is distributed under the MAGI Model Community
+License Agreement v1.0 (see LICENSE). The notebook, the web interface and the added ComfyUI nodes, which change how
+first and last frames are held during sampling, were added by this project and are not part of the MAGI model. This
+project is not affiliated with, endorsed by or certified by SANDAI PTE. LIMITED.
+
+No model weights are included here. The notebook downloads the following components from their original locations at
+run time. Each one stays under its own license:
+
+- MAGI-2 and TurboVAED (Sand.ai): MAGI Model Community License Agreement v1.0
+- MAGI-2-ComfyUI and the Per-Expert EntroPack weights (alisson-anjos / Alissonerdx): MAGI Model Community License Agreement v1.0
+- MAGI-2 Preview refiner (Sand.ai), INT8 conversion by Alissonerdx: Apache License 2.0
+- One-step refiner LoRA (gc558), hosted by Alissonerdx: no license stated by the author
+- magi-skills prompt guides (SandAI-org): no license stated in the repository
+- ComfyUI (Comfy Org): GNU General Public License v3.0
+- EntroPack (ModelScope): Apache License 2.0
+- Whisper large-v3-turbo (OpenAI): MIT License
+- Qwen3.5-27B, Copyright 2026 Alibaba Cloud: Apache License 2.0
+- Wan2.2 VAE, Copyright 2024-2025 The Alibaba Wan Team Authors. All rights reserved: Apache License 2.0
+- εar-VAE, Copyright (c) εar-VAE original author and authors: Apache License 2.0
