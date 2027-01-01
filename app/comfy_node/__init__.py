@@ -257,6 +257,57 @@ class StudioSampler:
             return run(**kwargs)
 
 
+class StudioKeepClip:
+    """把解碼前的成片存成小檔案（試片約 1 MB），之後要放大就不必重新出片。"""
+
+    CATEGORY = "MAGI-2 Studio"
+    RETURN_TYPES = ()
+    FUNCTION = "apply"
+    OUTPUT_NODE = True
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"samples": ("MAGI2_SAMPLES",), "clip_index": ("INT", {"default": 0, "min": 0, "max": 15}), "filename_prefix": ("STRING", {"default": "studio/clip"})}}
+
+    def apply(self, samples, clip_index, filename_prefix):
+        from pathlib import Path
+
+        import folder_paths
+        import torch
+
+        video, audio = (samples.get("video_lats") or [samples["video_lat"]]), (samples.get("audio_lats") or [samples["audio_lat"]])
+        path = Path(folder_paths.get_output_directory()) / f"{filename_prefix}.pt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save({"video": video[clip_index].detach().cpu().half().clone(), "audio": audio[clip_index].detach().cpu().float().clone(), "fps": float(samples["fps"]),
+                    "width": int(samples["width"]), "height": int(samples["height"]), "model_path": str(samples["model_path"]), "code_dir": str(samples["code_dir"])}, path)
+        return {"ui": {"clip": [{"filename": path.name, "subfolder": str(Path(filename_prefix).parent), "type": "output"}]}}
+
+
+class StudioOpenClip:
+    CATEGORY = "MAGI-2 Studio"
+    RETURN_TYPES = ("MAGI2_SAMPLES", "MAGI2_COND")
+    FUNCTION = "apply"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"path": ("STRING", {"default": ""}), "prompt": ("STRING", {"default": "", "multiline": True})}}
+
+    def apply(self, path, prompt):
+        from pathlib import Path
+
+        import psutil
+        import torch
+
+        d = torch.load(path, map_location="cpu", weights_only=True)
+        if psutil.virtual_memory().available < 30 * 2**30:  # 放大模型和它的中間結果要約 20 GB，先讓影片模型讓位
+            _backend("kept_ram").drop()
+            spare_ram()
+        video = d["video"].float()
+        samples = {"video_lat": video, "audio_lat": d["audio"], "video_lats": [video], "audio_lats": [d["audio"]], "batch_size": 1, "fps": d["fps"], "width": d["width"], "height": d["height"],
+                   "model_path": Path(d["model_path"]), "code_dir": Path(d["code_dir"]), "recommended_tile_size": 0}
+        return (samples, {"text": None, "texts": [None], "prompt": prompt, "prompts": [prompt]})  # 放大模型會自己重讀提示詞
+
+
 class StudioPreload:
     CATEGORY = "MAGI-2 Studio"
     RETURN_TYPES = ()
@@ -293,4 +344,4 @@ try:
 except ImportError:  # 單獨測試這個檔案時沒有 ComfyUI
     pass
 
-NODE_CLASS_MAPPINGS = {"StudioLastFrame": StudioLastFrame, "StudioSampler": StudioSampler, "StudioMatchLook": StudioMatchLook, "StudioPreload": StudioPreload}
+NODE_CLASS_MAPPINGS = {"StudioLastFrame": StudioLastFrame, "StudioSampler": StudioSampler, "StudioMatchLook": StudioMatchLook, "StudioPreload": StudioPreload, "StudioKeepClip": StudioKeepClip, "StudioOpenClip": StudioOpenClip}

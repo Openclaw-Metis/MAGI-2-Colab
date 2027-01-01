@@ -82,12 +82,53 @@ def build(job: dict, compute: str, keep_in_ram: bool, budget: dict | None = None
             if job.get("first_frame") or job.get("last_frame"):
                 picture = f"8{i}"
                 g[picture] = {"class_type": "StudioMatchLook", "inputs": {"images": [d, 0], "first": bool(job.get("first_frame")), "last": bool(job.get("last_frame"))}}
+            g[f"9{i}"] = {"class_type": "StudioKeepClip", "inputs": {"samples": ["4", 0], "clip_index": i, "filename_prefix": f"studio/{job['id']}_{i}"}}
             g[c] = {"class_type": "CreateVideo", "inputs": {"images": [picture, 0], "audio": [d, 1], "fps": [d, 2]}}
             g[s] = {"class_type": "SaveVideo", "inputs": {"video": [c, 0], "filename_prefix": f"studio/{job['id']}_{i}", "format": "mp4", "codec": "auto"}}
     return g
 
 
-STAGES = {"1": "準備模型", "2": "讀提示詞", "3": "準備首圖與聲音", "22": "準備尾圖", "30": "編碼參考素材", "4": "顯影"}
+REFINER = {"refiner": "magi2_refiner/magi2_refiner_int8_convrot.safetensors", "one_step_lora": "magi2_refiner_distill_1step_lora.safetensors"}
+
+
+def refiner_files(comfy) -> dict:
+    return {f"magi2_refiner/{REFINER['refiner'].split('/')[1]}": comfy / "models/diffusion_models" / REFINER["refiner"], f"loras/{REFINER['one_step_lora']}": comfy / "models/loras" / REFINER["one_step_lora"]}
+
+
+def refiner_ready(comfy) -> bool:
+    return all(p.exists() for p in refiner_files(comfy).values())
+
+
+def fetch_refiner(comfy) -> None:
+    import shutil
+
+    from huggingface_hub import hf_hub_download
+
+    for name, target in refiner_files(comfy).items():
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            got = hf_hub_download("Alissonerdx/MAGI-2-ComfyUI", name, local_dir=comfy / "models" / ".studio_download")
+            shutil.move(got, target)  # 下載完整才搬過去，中斷時不會留下半個檔案
+
+
+def enlarge(job: dict, clip_path: str) -> dict:
+    """用 MAGI-2 自家的放大模型把存下來的成片放大約 2.1 倍、格數加倍。聲音不變。"""
+    held = {"first": bool(job["assets"].get("first")), "last": bool(job["assets"].get("last"))}
+    g = {
+        "10": {"class_type": "StudioOpenClip", "inputs": {"path": clip_path, "prompt": to_model_prompt(job["prompt"])}},
+        "11": {"class_type": "MAGI2Refiner", "inputs": {"samples": ["10", 0], "positive": ["10", 1], **REFINER, "size": "Trained size (about 2.1x)", "seed": int(job["seed"]),
+                                                       "noise": 220, "text": "Plain prompt", "enabled": True, "seconds_at_once": 0.0, "picture_parts": 0}},
+        "50": {"class_type": "MAGI2Decode", "inputs": {"samples": ["11", 0], "video_decoder": "auto", "audio_decoder": "auto", "tile_size": -1, "audio_stats_override": "", "clip_index": 0}},
+        "60": {"class_type": "CreateVideo", "inputs": {"images": ["50", 0], "audio": ["50", 1], "fps": ["50", 2]}},
+        "70": {"class_type": "SaveVideo", "inputs": {"video": ["60", 0], "filename_prefix": f"studio/{job['id']}_0", "format": "mp4", "codec": "auto"}},
+    }
+    if any(held.values()):
+        g["80"] = {"class_type": "StudioMatchLook", "inputs": {"images": ["50", 0], **held}}
+        g["60"]["inputs"]["images"] = ["80", 0]
+    return g
+
+
+STAGES = {"10": "打開成片", "11": "放大畫面", "1": "準備模型", "2": "讀提示詞", "3": "準備首圖與聲音", "22": "準備尾圖", "30": "編碼參考素材", "4": "顯影"}
 
 
 def stage_of(node: str) -> str:

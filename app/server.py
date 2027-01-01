@@ -195,7 +195,20 @@ class Studio:
         self.wake.set()
         return web.json_response(job)
 
+    async def enlarge_take(self, request: web.Request) -> web.Response:
+        take = self.takes.get(request.match_info["id"])
+        if not take or not take.get("clip"):
+            raise web.HTTPBadRequest(text="這支片沒有留下可以放大的資料，要重新出一次")
+        job = {k: take[k] for k in ("prompt", "start", "shape", "quality", "still", "seconds", "fps", "steps", "assets", "refs", "seed")}
+        job.update(id=uuid.uuid4().hex[:10], created=time.time(), parent=take["id"], variants=1, enlarge=take["id"])
+        self.last_seen = time.time()
+        self.queue.append(job)
+        self.wake.set()
+        return web.json_response(job)
+
     def prepare(self, job: dict) -> dict:
+        if job.get("enlarge"):
+            return graph.enlarge(job, str(TAKES / f"{job['enlarge']}.pt"))
         full = dict(job)
         a = job["assets"]
         for key, field in (("first", "first_frame"), ("last", "last_frame"), ("sound", "own_sound")):
@@ -234,6 +247,9 @@ class Studio:
             job["began"] = time.time()
             job["stage"] = "收起提示詞助手"
             await self.writer_post("/unload")
+        if job.get("enlarge") and not graph.refiner_ready(COMFY_DIR):
+            job["stage"] = "下載放大模型，只有第一次需要（約 8 GB）"
+            await asyncio.to_thread(graph.fetch_refiner, COMFY_DIR)
         client = uuid.uuid4().hex
         async with self.http.ws_connect(f"{COMFY}/ws?clientId={client}", max_msg_size=0, heartbeat=30) as ws:
             async with self.http.post(f"{COMFY}/prompt", json={"prompt": self.prepare(job), "client_id": client}) as r:
@@ -257,6 +273,8 @@ class Studio:
                     self.on_monitor(job, data)
                 elif data.get("prompt_id") != pid:
                     continue
+                elif kind == "progress" and job.get("enlarge"):
+                    job["progress"] = round(data.get("value", 0) / max(1, data.get("max", 1)), 3)
                 elif kind == "executing" and data.get("node"):
                     job["stage"] = graph.stage_of(str(data["node"]))
                 elif kind == "execution_error":
@@ -272,7 +290,7 @@ class Studio:
             outputs = (await r.json()).get(pid, {}).get("outputs", {})
         files = [COMFY_DIR / "output" / f.get("subfolder", "") / f["filename"]
                  for _, out in sorted(outputs.items()) for group in out.values() if isinstance(group, list)
-                 for f in group if isinstance(f, dict) and f.get("filename") and f.get("type") == "output"]
+                 for f in group if isinstance(f, dict) and f.get("type") == "output" and str(f.get("filename")).endswith((".mp4", ".png"))]
         if not files:
             raise RuntimeError("ComfyUI 沒有產生檔案，請看筆記本最後一格的紀錄")
         job["stage"] = "存檔"
@@ -297,7 +315,12 @@ class Studio:
         at = "0" if src.suffix == ".png" else str(round(min(1.0, job["seconds"] / 3), 2))
         run("ffmpeg", "-y", "-loglevel", "error", "-ss", at, "-i", str(dst), "-frames:v", "1", "-vf", "scale=360:-2", str(thumb))
         take = {k: job[k] for k in ("prompt", "start", "shape", "quality", "still", "seconds", "fps", "steps", "assets", "refs", "parent")}
-        take.update(id=tid, file=dst.name, thumb=thumb.name, seed=(job["seed"] + i) % 2**32, created=time.time(), spent=round(time.time() - job["began"]), vram_peak=job.get("vram_peak"),
+        kept = src.with_name(f"{job['id']}_{i}.pt")  # 解碼前的成片，留著才能放大
+        if kept.exists():
+            shutil.move(str(kept), str(TAKES / f"{tid}.pt"))
+        if job.get("enlarge"):
+            take.update(fps=job["fps"] * 2, enlarged=True)
+        take.update(clip=(TAKES / f"{tid}.pt").exists(), id=tid, file=dst.name, thumb=thumb.name, seed=(job["seed"] + i) % 2**32, created=time.time(), spent=round(time.time() - job["began"]), vram_peak=job.get("vram_peak"),
                     **{k: v for k, v in probe(dst).items() if k in ("width", "height")})
         if src.suffix == ".mp4":
             take["peaks"], take["duration"] = self.peaks(dst), probe(dst)["duration"]
@@ -323,7 +346,7 @@ class Studio:
     async def delete_take(self, request: web.Request) -> web.Response:
         take = self.takes.pop(request.match_info["id"], None)
         if take:
-            for name in (take["file"], take["thumb"], f"{take['id']}.json"):
+            for name in (take["file"], take["thumb"], f"{take['id']}.json", f"{take['id']}.pt"):
                 (TAKES / name).unlink(missing_ok=True)
         return web.json_response({"ok": True})
 
@@ -396,6 +419,40 @@ class Studio:
                 if "error" in piece:
                     raise RuntimeError(piece["error"])
                 yield piece.get("t", "")
+
+    async def list_assets(self, request: web.Request) -> web.Response:
+        return web.json_response(sorted(self.assets.values(), key=lambda a: -a["created"]))
+
+    async def asset_from_take(self, request: web.Request) -> web.Response:
+        """把試出的一格變成素材，才能放進首圖、尾圖或參考。同一格只做一份。"""
+        take = self.takes.get(request.match_info["id"])
+        if not take or not take["still"]:
+            raise web.HTTPBadRequest(text="只有試出的一格可以當素材")
+        asset = self.assets.get(take.get("asset", ""))
+        if not asset:
+            aid = uuid.uuid4().hex[:10]
+            asset = self.normalize(aid, "image", TAKES / take["file"])
+            asset.update(id=aid, kind="image", name=f"試出的一格，種子 {take['seed']}", created=time.time())
+            self.assets[aid], take["asset"] = asset, aid
+            save_json(TAKES / f"{take['id']}.json", take)
+        asset.pop("hidden", None)
+        save_json(ASSETS / f"{asset['id']}.json", asset)
+        return web.json_response(asset)
+
+    async def delete_asset(self, request: web.Request) -> web.Response:
+        aid = request.match_info["id"]
+        uses = lambda d: aid in d.get("assets", {}).values() or any(r["id"] == aid for r in d.get("refs", []))  # noqa: E731
+        if any(uses(j) for j in (self.job, *self.queue) if j):
+            raise web.HTTPConflict(text="正在出的片或排隊中的片還在用這個素材，等它出完再移除")
+        if asset := self.assets.get(aid):
+            if any(uses(t) for t in self.takes.values()):  # 出過片的素材只從素材盒收起來，之後「用這組設定」才找得到
+                asset["hidden"] = True
+                save_json(ASSETS / f"{aid}.json", asset)
+            else:
+                del self.assets[aid]
+                for name in (asset["file"], f"{aid}.json"):
+                    (ASSETS / name).unlink(missing_ok=True)
+        return web.json_response({"ok": True})
 
     async def edit_asset(self, request: web.Request) -> web.Response:
         asset = self.assets.get(request.match_info["id"])
@@ -558,7 +615,8 @@ def make_app(studio: Studio, gated: bool) -> web.Application:
     app.add_routes([
         web.get("/", index), web.static("/static", HERE / "static"),
         web.get("/api/state", studio.state), web.get("/api/idle", studio.idle), web.get("/api/estimate", studio.estimate), web.get("/api/film", studio.get_film),
-        web.post("/api/asset", studio.add_asset), web.post("/api/asset/{id}", studio.edit_asset), web.post("/api/render", studio.add_job), web.post("/api/cancel/{id}", studio.cancel),
+        web.post("/api/asset", studio.add_asset), web.post("/api/asset/{id}", studio.edit_asset), web.delete("/api/asset/{id}", studio.delete_asset), web.get("/api/assets", studio.list_assets),
+        web.post("/api/take/{id}/asset", studio.asset_from_take), web.post("/api/take/{id}/enlarge", studio.enlarge_take), web.post("/api/render", studio.add_job), web.post("/api/cancel/{id}", studio.cancel),
         web.delete("/api/take/{id}", studio.delete_take),
         web.post("/api/write", studio.start_write), web.get("/api/write", studio.get_write), web.post("/api/write/stop", studio.stop_write),
         web.get("/media/{name}", file_route(ASSETS)), web.get("/take/{name}", file_route(TAKES))])
