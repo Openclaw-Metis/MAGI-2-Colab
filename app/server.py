@@ -1,0 +1,570 @@
+"""聲畫台伺服器：網頁、素材、排程、作品與提示詞助手。ComfyUI 和推論程序都只聽 127.0.0.1。"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import random
+import re
+import secrets
+import shutil
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+import aiohttp
+from aiohttp import web
+
+import assistant
+import graph
+
+HERE = Path(__file__).resolve().parent
+COMFY_DIR = Path(os.environ.get("COMFY_DIR", "/content/ComfyUI"))
+DATA = Path(os.environ.get("STUDIO_DATA", "/content/MAGI-2聲畫台"))
+SKILL = Path(os.environ.get("SKILL_DIR", "/content/magi-skills"))
+PORT = int(os.environ.get("STUDIO_PORT", "8190"))
+PUBLIC_PORT = int(os.environ.get("STUDIO_PUBLIC_PORT", "8193"))
+PASSWORD = os.environ.get("STUDIO_PASSWORD", "")
+COMFY, WRITER = "http://127.0.0.1:8188/api", "http://127.0.0.1:8191"
+ASSETS, TAKES = DATA / "素材", DATA / "作品"
+CACHE = Path("/tmp/studio")
+INPUT = COMFY_DIR / "input"
+MAX_UPLOAD = 300 * 2**20
+TESTED = ("L4",)  # 完整跑過測試的顯示卡；其他卡在網頁上會提醒先出一支試片
+SHARED_CARD_GB = 60  # 夠大才讓助手和出片同時佔用顯示卡；40 GB 的 A100 也要輪流用
+
+
+def run(*cmd: str) -> str:
+    return subprocess.run(cmd, capture_output=True, text=True).stdout
+
+
+def probe(path: Path) -> dict:
+    info = json.loads(run("ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height", "-of", "json", str(path)) or "{}")
+    streams = info.get("streams", [])
+    video = next((s for s in streams if s.get("codec_type") == "video"), {})
+    return {"duration": round(float(info.get("format", {}).get("duration") or 0), 2), "width": video.get("width"), "height": video.get("height"),
+            "has_audio": any(s.get("codec_type") == "audio" for s in streams), "has_video": bool(video)}
+
+
+def save_json(path: Path, data: dict) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(path)
+
+
+def load_all(folder: Path) -> dict:
+    out = {}
+    for f in folder.glob("*.json"):
+        try:
+            out[f.stem] = json.loads(f.read_text(encoding="utf-8"))
+        except ValueError:
+            print("[studio] 略過讀不懂的紀錄", f.name, flush=True)
+    return out
+
+
+class Studio:
+    def __init__(self) -> None:
+        for d in (ASSETS, TAKES, CACHE, INPUT):
+            d.mkdir(parents=True, exist_ok=True)
+        self.assets, self.takes = load_all(ASSETS), load_all(TAKES)
+        self.queue: list[dict] = []
+        self.job: dict | None = None
+        self.film: bytes | None = None
+        self.film_id = 0
+        self.errors: list[dict] = []
+        self.write: dict = {"id": 0, "state": "idle", "text": ""}
+        self.write_task: asyncio.Task | None = None
+        self.wake = asyncio.Event()
+        self.last_seen = time.time()
+        self.machine = {"gpu": "", "vram_gb": 0.0, "compute": "BF16 (Exact)", "keep": False}
+        self.load = {}
+        self.http: aiohttp.ClientSession | None = None
+
+    # ---------- 機器 ----------
+    def read_machine(self) -> None:
+        import psutil
+
+        name, total, cap = [x.strip() for x in run("nvidia-smi", "--query-gpu=name,memory.total,compute_cap", "--format=csv,noheader,nounits").strip().split(",")]
+        ram = psutil.virtual_memory().total / 2**30
+        self.machine = {"gpu": name, "vram_gb": round(float(total) / 1024, 1), "ram_gb": round(ram, 1),
+                        # INT8 專家核心需要 RTX 40 系列以後的架構（8.9 以上）；A100 是 8.0，只能用 16 位元
+                        "compute": os.environ.get("STUDIO_COMPUTE") or ("INT8 (Fast)" if float(cap) >= 8.9 else "BF16 (Exact)"),
+                        "keep": ram > 120, "tested": any(n in name for n in TESTED)}
+
+    async def watch_machine(self) -> None:
+        import psutil
+
+        while True:
+            line = await asyncio.to_thread(run, "nvidia-smi", "--query-gpu=memory.used,utilization.gpu", "--format=csv,noheader,nounits")
+            try:
+                used, util = line.strip().split(",")
+                disk = shutil.disk_usage("/content" if Path("/content").exists() else "/")
+                self.load = {"vram": round(float(used) / 1024, 1), "util": int(util), "ram": round(psutil.virtual_memory().used / 2**30, 1), "disk_free": round(disk.free / 1e9)}
+            except ValueError:
+                pass
+            await asyncio.sleep(3)
+
+    @property
+    def shares_card(self) -> bool:
+        return self.machine["vram_gb"] >= SHARED_CARD_GB
+
+    # ---------- 素材 ----------
+    async def add_asset(self, request: web.Request) -> web.Response:
+        kind, name = request.query.get("kind"), Path(request.query.get("name", "素材")).name[:80]
+        if kind not in ("image", "video", "audio"):
+            raise web.HTTPBadRequest(text="不支援這種素材")
+        self.last_seen = time.time()
+        aid = uuid.uuid4().hex[:10]
+        raw, size = CACHE / f"{aid}.upload", 0
+        with raw.open("wb") as f:
+            async for chunk in request.content.iter_chunked(1 << 20):
+                size += len(chunk)
+                if size > MAX_UPLOAD:
+                    raw.unlink(missing_ok=True)
+                    raise web.HTTPRequestEntityTooLarge(max_size=MAX_UPLOAD, actual_size=size, text="檔案超過 300 MB")
+                f.write(chunk)
+        try:
+            meta = await asyncio.to_thread(self.normalize, aid, kind, raw)
+        except Exception as exc:
+            print("[studio] 素材讀取失敗", repr(exc), flush=True)
+            raise web.HTTPBadRequest(text="讀不懂這個檔案，請換成常見的圖片、影片或聲音格式")
+        finally:
+            raw.unlink(missing_ok=True)
+        meta.update(id=aid, kind=kind, name=name, created=time.time())
+        self.assets[aid] = meta
+        save_json(ASSETS / f"{aid}.json", meta)
+        return web.json_response(meta)
+
+    def normalize(self, aid: str, kind: str, raw: Path) -> dict:
+        """一律轉成節點讀得懂的格式；影片和聲音最多留 30 秒，這是模型的參考上限。"""
+        if kind == "image":
+            from PIL import Image, ImageOps
+
+            img = ImageOps.exif_transpose(Image.open(raw)).convert("RGB")
+            img.thumbnail((2048, 2048))
+            img.save(ASSETS / f"{aid}.png")
+            return {"file": f"{aid}.png", "width": img.width, "height": img.height}
+        info = probe(raw)
+        if kind == "video":
+            if not info["has_video"]:
+                raise ValueError("no video stream")
+            out = ASSETS / f"{aid}.mp4"
+            cmd = ["-t", "30", "-vf", "scale='min(1280,iw)':-2", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"]
+        else:
+            if not info["has_audio"]:
+                raise ValueError("no audio stream")
+            out = ASSETS / f"{aid}.wav"
+            cmd = ["-t", "30", "-vn", "-ar", "44100", "-ac", "2"]
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(raw), *cmd, str(out)], check=True)
+        meta = {"file": out.name, **probe(out)}
+        if kind == "audio":
+            meta["peaks"] = self.peaks(out)
+        return meta
+
+    @staticmethod
+    def peaks(path: Path, count: int = 240) -> list[float]:
+        import numpy as np
+
+        pcm = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(path), "-ac", "1", "-ar", "8000", "-f", "s16le", "-"], capture_output=True).stdout
+        wave = np.abs(np.frombuffer(pcm, dtype=np.int16).astype(np.float32)) / 32768
+        if not wave.size:
+            return []
+        return [round(float(part.max()) if part.size else 0.0, 3) for part in np.array_split(wave, count)]
+
+    def asset_path(self, aid: str) -> Path:
+        if aid not in self.assets:
+            raise web.HTTPBadRequest(text="找不到素材，請重新上傳")
+        return ASSETS / self.assets[aid]["file"]
+
+    def to_comfy(self, aid: str) -> str:
+        src = self.asset_path(aid)
+        dst = INPUT / f"studio_{src.name}"
+        if not dst.exists():
+            shutil.copy(src, dst)
+        return dst.name
+
+    # ---------- 出片 ----------
+    async def add_job(self, request: web.Request) -> web.Response:
+        d = await request.json()
+        if not str(d.get("prompt", "")).strip():
+            raise web.HTTPBadRequest(text="提示詞是空的")
+        start = d.get("start", "text")
+        job = {"id": uuid.uuid4().hex[:10], "created": time.time(), "prompt": d["prompt"], "start": start, "parent": d.get("parent"),
+               "shape": d.get("shape", "wide"), "quality": d.get("quality", "draft"), "still": bool(d.get("still")),
+               "seconds": min(30.0, max(1.0, float(d.get("seconds", 5)))), "fps": 25.0 if float(d.get("fps", 12.5)) == 25 else 12.5,
+               "steps": 16 if int(d.get("steps", 8)) == 16 else 8, "variants": min(4, max(1, int(d.get("variants", 1)))),
+               "seed": int(d["seed"]) % 2**32 if d.get("seed") not in (None, "") else random.randrange(2**32)}
+        graph.frame_size(job["shape"], job["quality"])
+        job["assets"] = {k: d.get(k) for k in ("first", "last", "sound")}
+        job["refs"] = [{k: r.get(k) for k in ("id", "role", "note")} for r in d.get("refs", [])]
+        if job["still"] or job["assets"]["last"]:
+            job["variants"] = 1  # 尾圖只接在單支的取樣路徑上
+        self.last_seen = time.time()
+        self.queue.append(job)
+        self.wake.set()
+        return web.json_response(job)
+
+    def prepare(self, job: dict) -> dict:
+        full = dict(job)
+        a = job["assets"]
+        for key, field in (("first", "first_frame"), ("last", "last_frame"), ("sound", "own_sound")):
+            if a.get(key):
+                full[field] = self.to_comfy(a[key])
+        full["references"] = [(self.assets[r["id"]]["kind"], str(self.asset_path(r["id"]))) for r in job["refs"]]
+        return graph.build(full, self.machine["compute"], self.machine["keep"])
+
+    async def worker(self) -> None:
+        while True:
+            while not self.queue:
+                self.wake.clear()
+                await self.wake.wait()
+            self.job = job = self.queue.pop(0)
+            job.update(stage="排隊", began=time.time(), step=0, progress=0.0, eta=None)
+            self.film = None
+            self.film_id += 1
+            try:
+                await self.render(job)
+            except Exception as exc:
+                text = str(exc) or type(exc).__name__
+                if not job.get("cancelled"):
+                    print("[studio] 出片失敗", text, flush=True)
+                    self.errors = [{"id": job["id"], "text": text[:600], "at": time.time(), "job": {k: v for k, v in job.items() if k != "preview"}}, *self.errors][:5]
+            finally:
+                self.job = None
+                self.last_seen = time.time()
+
+    async def render(self, job: dict) -> None:
+        if not self.shares_card:
+            job["stage"] = "收起提示詞助手"
+            await self.writer_post("/unload")
+        client = uuid.uuid4().hex
+        async with self.http.ws_connect(f"{COMFY}/ws?clientId={client}", max_msg_size=0, heartbeat=30) as ws:
+            async with self.http.post(f"{COMFY}/prompt", json={"prompt": self.prepare(job), "client_id": client}) as r:
+                answer = await r.json()
+                if r.status != 200:
+                    nodes = answer.get("node_errors") or {}
+                    detail = "；".join(e.get("details") or e.get("message", "") for n in nodes.values() for e in n.get("errors", []))
+                    raise RuntimeError(detail or json.dumps(answer.get("error", answer), ensure_ascii=False))
+            pid = answer["prompt_id"]
+            async for msg in ws:
+                if msg.type is not aiohttp.WSMsgType.TEXT:
+                    if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                        break
+                    continue
+                event = json.loads(msg.data)
+                kind, data = event.get("type"), event.get("data") or {}
+                if kind == "magi2-live-monitor":
+                    self.on_monitor(job, data)
+                elif data.get("prompt_id") != pid:
+                    continue
+                elif kind == "executing" and data.get("node"):
+                    job["stage"] = graph.stage_of(str(data["node"]))
+                elif kind == "execution_error":
+                    raise RuntimeError(data.get("exception_message") or "ComfyUI 回報錯誤")
+                elif kind == "execution_interrupted":
+                    job["cancelled"] = True
+                    raise RuntimeError("已取消")
+                elif kind == "execution_success":
+                    break
+        async with self.http.get(f"{COMFY}/history/{pid}") as r:
+            outputs = (await r.json()).get(pid, {}).get("outputs", {})
+        files = [COMFY_DIR / "output" / f.get("subfolder", "") / f["filename"]
+                 for _, out in sorted(outputs.items()) for group in out.values() if isinstance(group, list)
+                 for f in group if isinstance(f, dict) and f.get("filename") and f.get("type") == "output"]
+        if not files:
+            raise RuntimeError("ComfyUI 沒有產生檔案，請看筆記本最後一格的紀錄")
+        job["stage"] = "存檔"
+        for i, src in enumerate(files):
+            await asyncio.to_thread(self.keep_take, job, src, i)
+
+    def on_monitor(self, job: dict, d: dict) -> None:
+        if d.get("film"):
+            import base64
+
+            self.film = base64.b64decode(d["film"].split(",", 1)[1])
+            self.film_id += 1
+            job["film_step"] = d.get("film_step")
+        if d.get("phase") == "running":
+            job.update(stage="顯影", step=d.get("step", 0), progress=round(d.get("cur", 0) / max(1, d.get("total", 1)), 4), eta=d.get("eta_s"), vram_peak=d.get("vram_peak_gb"))
+
+    def keep_take(self, job: dict, src: Path, i: int) -> None:
+        tid = f"{job['id']}-{i + 1}"
+        dst = TAKES / f"{tid}{src.suffix}"
+        shutil.move(str(src), str(dst))
+        thumb = TAKES / f"{tid}.jpg"
+        at = "0" if src.suffix == ".png" else str(round(min(1.0, job["seconds"] / 3), 2))
+        run("ffmpeg", "-y", "-loglevel", "error", "-ss", at, "-i", str(dst), "-frames:v", "1", "-vf", "scale=360:-2", str(thumb))
+        take = {k: job[k] for k in ("prompt", "start", "shape", "quality", "still", "seconds", "fps", "steps", "assets", "refs", "parent")}
+        take.update(id=tid, file=dst.name, thumb=thumb.name, seed=(job["seed"] + i) % 2**32, created=time.time(), spent=round(time.time() - job["began"]), vram_peak=job.get("vram_peak"),
+                    **{k: v for k, v in probe(dst).items() if k in ("width", "height")})
+        if src.suffix == ".mp4":
+            take["peaks"], take["duration"] = self.peaks(dst), probe(dst)["duration"]
+        self.takes[tid] = take
+        save_json(TAKES / f"{tid}.json", take)
+
+    async def cancel(self, request: web.Request) -> web.Response:
+        jid = request.match_info["id"]
+        if self.job and self.job["id"] == jid:
+            self.job["cancelled"] = True
+            async with self.http.post(f"{COMFY}/interrupt"):
+                pass
+        self.queue = [j for j in self.queue if j["id"] != jid]
+        return web.json_response({"ok": True})
+
+    async def delete_take(self, request: web.Request) -> web.Response:
+        take = self.takes.pop(request.match_info["id"], None)
+        if take:
+            for name in (take["file"], take["thumb"], f"{take['id']}.json"):
+                (TAKES / name).unlink(missing_ok=True)
+        return web.json_response({"ok": True})
+
+    # ---------- 提示詞助手 ----------
+    async def writer_post(self, path: str) -> None:
+        try:
+            async with self.http.post(WRITER + path, json={}) as r:
+                await r.read()
+        except aiohttp.ClientError:
+            pass
+
+    def frames_of(self, aid: str, count: int = 6) -> list[tuple[str, str]]:
+        path, length, out = self.asset_path(aid), self.assets[aid].get("duration") or 1, []
+        for i in range(count):
+            t = length * (i + 0.5) / count
+            shot = CACHE / f"look_{aid}_{i}.jpg"
+            run("ffmpeg", "-y", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", str(path), "-frames:v", "1", "-vf", "scale='min(512,iw)':-2", str(shot))
+            if shot.exists():
+                out.append((f"{t:.1f} 秒", str(shot)))
+        return out
+
+    def loudness(self, path: Path) -> str:
+        """找出自備聲音裡明顯大聲和安靜的時段，讓畫面動作有時間可以對。"""
+        import numpy as np
+
+        pcm = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(path), "-ac", "1", "-ar", "8000", "-f", "s16le", "-"], capture_output=True).stdout
+        wave = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768
+        parts = [wave[i:i + 2000] for i in range(0, len(wave), 2000)]  # 每格 0.25 秒
+        level = np.array([20 * np.log10(float(np.sqrt((p ** 2).mean())) + 1e-5) for p in parts if len(p) > 400])
+        if level.size < 4 or level.max() - level.min() < 6:
+            return "音量大致平均"
+        names = np.where(level > level.max() - 5, 2, np.where(level < level.max() - 20, 0, 1))
+        out, start = [], 0
+        for i in range(1, len(names) + 1):
+            if i == len(names) or names[i] != names[start]:
+                if names[start] != 1:
+                    out.append(f"{start / 4:.1f}–{i / 4:.1f} 秒{'大聲' if names[start] == 2 else '很安靜'}")
+                start = i
+        return "、".join(out[:10]) or "音量大致平均"
+
+    async def look(self, w: dict, d: dict) -> None:
+        """助手先看過、聽過每個素材再寫。結果存在素材上，同一個素材只看一次，使用者可以改。"""
+        items = [(n, d.get(k)) for k, n in (("first", "首圖"), ("last", "尾圖"), ("sound", "自備聲音"))] + [(r["tag"], r["id"]) for r in d.get("refs", [])]
+        for label, aid in items:
+            asset = self.assets.get(aid or "")
+            if not asset or asset.get("seen") or w.get("stop"):
+                continue
+            w["stage"] = f"正在{'聽' if asset['kind'] == 'audio' else '看'}{label}"
+            path = self.asset_path(aid)
+            if asset["kind"] == "audio":
+                async with self.http.post(f"{WRITER}/listen", json={"path": str(path), "gpu": self.shares_card}) as r:
+                    heard = await r.json()
+                if heard.get("error"):
+                    print("[studio] 聽不了素材", heard["error"], flush=True)
+                said = "；".join(f"{s['a']:.1f}–{s['b']:.1f} 秒「{s['text']}」" for s in heard.get("segments", []))
+                text = f"說話：{said or '沒有聽到清楚的話'}\n音量：{await asyncio.to_thread(self.loudness, path)}"
+            else:
+                frames = await asyncio.to_thread(self.frames_of, aid) if asset["kind"] == "video" else [(label, str(path))]
+                text = "".join([t async for t in self.stream(assistant.look_messages(asset["kind"], label, frames), 400, 0.2)]).strip()
+            if text and not w.get("stop"):
+                asset["seen"] = text
+                save_json(ASSETS / f"{aid}.json", asset)
+                w.setdefault("seen", {})[aid] = text
+
+    async def stream(self, messages: list, max_new: int = 2200, temperature: float = 0.6):
+        body = {"messages": messages, "max_new": max_new, "temperature": temperature}
+        async with self.http.post(f"{WRITER}/generate", json=body, timeout=aiohttp.ClientTimeout(total=None)) as r:
+            async for line in r.content:
+                piece = json.loads(line)
+                if "error" in piece:
+                    raise RuntimeError(piece["error"])
+                yield piece.get("t", "")
+
+    async def edit_asset(self, request: web.Request) -> web.Response:
+        asset = self.assets.get(request.match_info["id"])
+        if not asset:
+            raise web.HTTPNotFound()
+        asset["seen"] = str((await request.json()).get("seen", ""))[:2000]
+        save_json(ASSETS / f"{asset['id']}.json", asset)
+        return web.json_response({"ok": True})
+
+    def helper_images(self, d: dict) -> list[tuple[str, str]]:
+        if d["mode"] == "revise" and d.get("take") in self.takes:
+            take = self.takes[d["take"]]
+            marks = sorted({round(float(m["t"]), 2) for m in d.get("marks", [])})[:3]
+            length = take.get("duration") or take["seconds"]
+            times = sorted({max(0.0, min(length - 0.1, t + o)) for t in marks for o in (-0.4, 0, 0.4)}) or [length * k / 5 for k in range(1, 5)]
+            out = []
+            for i, t in enumerate(times[:9]):
+                path = CACHE / f"frame_{take['id']}_{i}.jpg"
+                path.unlink(missing_ok=True)
+                run("ffmpeg", "-y", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", str(TAKES / take["file"]), "-frames:v", "1", "-vf", "scale='min(640,iw)':-2", str(path))
+                if path.exists():
+                    out.append((f"成片 {t:.1f} 秒", str(path)))
+            return out
+        out = [(label, str(self.asset_path(d[key]))) for key, label in (("first", "首圖"), ("last", "尾圖")) if d.get(key)]
+        for r in d.get("refs", []):
+            if self.assets.get(r["id"], {}).get("kind") == "image" and len(out) < 8:
+                out.append((r["tag"], str(self.asset_path(r["id"]))))
+            elif self.assets.get(r["id"], {}).get("kind") == "video" and len(out) < 8:
+                path = CACHE / f"ref_{r['id']}.jpg"
+                run("ffmpeg", "-y", "-loglevel", "error", "-ss", "0.5", "-i", str(self.asset_path(r["id"])), "-frames:v", "1", str(path))
+                if path.exists():
+                    out.append((f"{r['tag']} 的其中一格", str(path)))
+        return out
+
+    async def start_write(self, request: web.Request) -> web.Response:
+        d = await request.json()
+        if self.write["state"] == "running":
+            raise web.HTTPConflict(text="助手還在寫上一份")
+        if self.job and not self.shares_card:
+            raise web.HTTPConflict(text="這張顯示卡放不下助手和影片模型，等這支片出完再改稿")
+        if d.get("mode") not in ("advanced", "basic", "revise", "review", "look"):
+            raise web.HTTPBadRequest(text="不支援這種模式")
+        self.write = {"id": self.write["id"] + 1, "state": "running", "mode": d["mode"], "text": "", "began": time.time()}
+        self.write_task = asyncio.create_task(self.run_write(self.write, d))
+        return web.json_response({"id": self.write["id"]})
+
+    async def messages_for(self, d: dict) -> list[dict]:
+        seen = lambda aid: self.assets.get(aid or "", {}).get("seen")  # noqa: E731
+        ctx = dict(d, first_frame=d.get("first"), last_frame=d.get("last"), first_seen=seen(d.get("first")), last_seen=seen(d.get("last")),
+                   references=[dict(r, seen=seen(r["id"])) for r in d.get("refs", [])])
+        if d.get("sound"):
+            ctx["own_sound"] = {"duration": self.assets.get(d["sound"], {}).get("duration"), "note": (seen(d["sound"]) or "").replace("\n", "；")}
+        return assistant.build_messages(ctx, SKILL, await asyncio.to_thread(self.helper_images, d))
+
+    async def run_write(self, w: dict, d: dict) -> None:
+        try:
+            if not self.shares_card:  # 小卡先請 ComfyUI 把快取放掉
+                async with self.http.post(f"{COMFY}/free", json={"unload_models": True, "free_memory": True}):
+                    pass
+            if d["mode"] in ("advanced", "basic", "look"):
+                await self.look(w, d)
+            if d["mode"] != "look" and not w.get("stop"):
+                w["stage"] = {"revise": "正在看片修稿", "review": "正在檢查"}.get(d["mode"], "正在寫稿")
+                async for piece in self.stream(await self.messages_for(d)):
+                    w["text"] += piece
+            w["state"] = "stopped" if w.get("stop") else "done"
+        except Exception as exc:
+            w.update(state="error", error=str(exc)[:400] or "助手沒有回應")
+        self.last_seen = time.time()
+        w["spent"] = round(time.time() - w["began"], 1)
+
+    async def get_write(self, request: web.Request) -> web.Response:
+        return web.json_response({**self.write, "divider": assistant.DIVIDER})
+
+    async def stop_write(self, request: web.Request) -> web.Response:
+        self.write["stop"] = True
+        await self.writer_post("/stop")
+        return web.json_response({"ok": True})
+
+    # ---------- 狀態 ----------
+    async def state(self, request: web.Request) -> web.Response:
+        slim = lambda j: {k: v for k, v in j.items() if k not in ("prompt",)} if j else None  # noqa: E731
+        return web.json_response({
+            "machine": self.machine, "load": self.load, "job": slim(self.job), "queue": [slim(j) for j in self.queue], "film": self.film_id if self.film else 0,
+            "errors": self.errors, "takes": sorted(self.takes.values(), key=lambda t: -t["created"]), "writer": self.write["state"], "shares_card": self.shares_card,
+            "saved_to": "雲端硬碟" if "/drive/" in str(DATA) else "暫存空間", "now": time.time()})
+
+    async def idle(self, request: web.Request) -> web.Response:
+        busy = bool(self.job or self.queue or self.write["state"] == "running")
+        return web.json_response({"idle": 0 if busy else time.time() - self.last_seen})
+
+    async def estimate(self, request: web.Request) -> web.Response:
+        q = dict(request.query)
+        w, h = graph.frame_size(q["shape"], q["quality"])
+        params = {"model": graph.MODEL, "speed_mode": "Exact", "width": w, "height": h, "seconds": q["seconds"], "fps": q["fps"], "steps": q["steps"], "batch": q.get("variants", 1)}
+        async with self.http.get(f"{COMFY}/magi2/estimate", params=params) as r:
+            return web.json_response(await r.json())
+
+    async def get_film(self, request: web.Request) -> web.Response:
+        if not self.film:
+            raise web.HTTPNotFound()
+        return web.Response(body=self.film, content_type="image/webp", headers={"Cache-Control": "no-store"})
+
+
+def file_route(folder: Path):
+    async def handler(request: web.Request) -> web.StreamResponse:
+        name = request.match_info["name"]
+        path = folder / name
+        if not re.fullmatch(r"[\w-]+\.(png|jpg|mp4|wav)", name) or not path.is_file():
+            raise web.HTTPNotFound()
+        headers = {"Cache-Control": "private, max-age=86400"}
+        if request.query.get("download"):
+            headers["Content-Disposition"] = f'attachment; filename="magi2_{name}"'
+        return web.FileResponse(path, headers=headers)
+
+    return handler
+
+
+def password_gate():
+    """只用在對外的備援網址。密碼錯太多次就暫停收件，避免被猜。"""
+    key, wrong = secrets.token_bytes(32), []
+    token = hmac.new(key, PASSWORD.encode(), hashlib.sha256).hexdigest()
+    page = (HERE / "static" / "login.html").read_text(encoding="utf-8")
+
+    @web.middleware
+    async def gate(request: web.Request, handler):
+        if hmac.compare_digest(request.cookies.get("studio", ""), token):
+            return await handler(request)
+        message = ""
+        if request.method == "POST" and request.path == "/login":
+            wrong[:] = [t for t in wrong if time.time() - t < 300]
+            given = str((await request.post()).get("password", ""))
+            if len(wrong) >= 8:
+                message = "錯太多次了，五分鐘後再試"
+            elif hmac.compare_digest(given.encode(), PASSWORD.encode()):
+                reply = web.HTTPSeeOther("/")
+                reply.set_cookie("studio", token, httponly=True, samesite="Lax", secure=True, max_age=86400)
+                raise reply
+            else:
+                wrong.append(time.time())
+                message = "密碼不對，請看筆記本印出來的那一組"
+        if request.path.startswith(("/api", "/media", "/take")):
+            raise web.HTTPUnauthorized()
+        return web.Response(text=page.replace("<!--message-->", message), content_type="text/html", status=401 if message else 200)
+
+    return gate
+
+
+def make_app(studio: Studio, gated: bool) -> web.Application:
+    app = web.Application(client_max_size=MAX_UPLOAD, middlewares=[password_gate()] if gated else [])
+
+    async def index(request: web.Request) -> web.Response:
+        return web.FileResponse(HERE / "static" / "index.html", headers={"Cache-Control": "no-store"})
+
+    app.add_routes([
+        web.get("/", index), web.static("/static", HERE / "static"),
+        web.get("/api/state", studio.state), web.get("/api/idle", studio.idle), web.get("/api/estimate", studio.estimate), web.get("/api/film", studio.get_film),
+        web.post("/api/asset", studio.add_asset), web.post("/api/asset/{id}", studio.edit_asset), web.post("/api/render", studio.add_job), web.post("/api/cancel/{id}", studio.cancel),
+        web.delete("/api/take/{id}", studio.delete_take),
+        web.post("/api/write", studio.start_write), web.get("/api/write", studio.get_write), web.post("/api/write/stop", studio.stop_write),
+        web.get("/media/{name}", file_route(ASSETS)), web.get("/take/{name}", file_route(TAKES))])
+    return app
+
+
+async def main() -> None:
+    studio = Studio()
+    studio.read_machine()
+    studio.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=10))
+    for gated, port in ((False, PORT), *(((True, PUBLIC_PORT),) if PASSWORD else ())):
+        runner = web.AppRunner(make_app(studio, gated), access_log=None)
+        await runner.setup()
+        await web.TCPSite(runner, "127.0.0.1", port).start()
+    print(f"[studio] http://127.0.0.1:{PORT}  {studio.machine}", flush=True)
+    await asyncio.gather(studio.worker(), studio.watch_machine())
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -1,0 +1,85 @@
+"""把聲畫台的出片設定轉成 ComfyUI API 工作流。"""
+from __future__ import annotations
+
+import os
+import re
+
+MODEL = os.environ.get("MAGI2_MODEL", "entropack_perexpert_2.2b_sharded")  # 換量化版只改筆記本的設定格
+SIZES = {
+    "wide": {"draft": (640, 352), "standard": (896, 512), "fine": (1280, 720)},
+    "tall": {"draft": (352, 640), "standard": (512, 896), "fine": (720, 1280)},
+    "square": {"draft": (480, 480), "standard": (672, 672), "fine": (960, 960)},
+}
+TAGS = {"圖片": "figure", "image": "figure", "影片": "video", "video": "video", "聲音": "audio", "audio": "audio"}
+TAG = re.compile(r"@(圖片|影片|聲音|image|video|audio)\s?(\d+)", re.IGNORECASE)
+
+
+def to_model_prompt(text: str) -> str:
+    """@圖片1 → figure_1。節點自己的轉換靠 \\b 判斷結尾，標籤後面緊接中文字時會漏掉，所以先在這裡轉好。"""
+    return TAG.sub(lambda m: f" {TAGS[m[1].lower()]}_{m[2]} ", text).strip()
+
+
+def frame_size(shape: str, quality: str) -> tuple[int, int]:
+    return SIZES[shape][quality]
+
+
+def build(job: dict, compute: str, keep_in_ram: bool) -> dict:
+    """job 的素材欄位都是 ComfyUI input 資料夾裡的檔名，或 (種類, 絕對路徑)。"""
+    width, height = frame_size(job["shape"], job["quality"])
+    count = int(job.get("variants", 1))
+    still = job.get("still", False)
+    g: dict[str, dict] = {
+        "1": {"class_type": "MAGI2LoadModel", "inputs": {
+            "model": MODEL, "ram_gb": 0.0, "vram_preset": "Auto (Detect GPU)", "direct_io": os.environ.get("STUDIO_DIRECT_IO", "1") == "1", "keep_in_ram": keep_in_ram, "entropack_compute": compute}},
+        "2": {"class_type": "MAGI2W4A8TextEncode", "inputs": {"text_encoder": "auto", "prompt": to_model_prompt(job["prompt"]), "tokenizer_dir": ""}},
+        "3": {"class_type": "MAGI2EmptyLatent", "inputs": {
+            "width": width, "height": height, "seconds": 0.0 if still else float(job["seconds"]), "fps": float(job["fps"]),
+            "batch_size": count, "vae_name": "auto"}},
+        "4": {"class_type": "StudioSampler", "inputs": {
+            "model": ["1", 0], "positive": ["2", 0], "latent_image": ["3", 0], "seed": int(job["seed"]), "steps": int(job["steps"]),
+            "sampler_name": "unipc2_bh2_logsnr", "scheduler": "magi2_shifted", "speed_mode": "Exact", "live_metrics": True,
+            "top_k": 8, "video_shift": 7.0, "audio_shift": 3.0, "attention_backend": "Mamad Attention", "grow": "Off"}},
+    }
+    if job.get("first_frame"):
+        g["20"] = {"class_type": "LoadImage", "inputs": {"image": job["first_frame"]}}
+        g["3"]["inputs"]["first_frame"] = ["20", 0]
+    if job.get("last_frame") and not still:  # 單格沒有結尾，也沒有聲音
+        g["21"] = {"class_type": "LoadImage", "inputs": {"image": job["last_frame"]}}
+        g["22"] = {"class_type": "StudioLastFrame", "inputs": {"latent": ["3", 0], "image": ["21", 0]}}
+        g["4"]["inputs"]["latent_image"] = ["22", 0]
+    if job.get("own_sound") and not still:
+        g["23"] = {"class_type": "LoadAudio", "inputs": {"audio": job["own_sound"]}}
+        g["3"]["inputs"]["guide_audio"] = ["23", 0]
+    previous = None
+    for i, (kind, path) in enumerate(job.get("references", [])):
+        node = str(40 + i)
+        g[node] = {"class_type": "MAGI2W4A8ReferenceMedia", "inputs": {f"{kind}_path": path, "include_video_audio": kind == "video"}}
+        if previous:
+            g[node]["inputs"]["prev_refs"] = [previous, 0]
+        previous = node
+    if previous:
+        g["2"]["inputs"]["references"] = [previous, 0]
+        g["30"] = {"class_type": "MAGI2W4A8EncodeReferences", "inputs": {
+            "references": [previous, 0], "vae": "Wan2.2_VAE.pth", "audio_decoder": "ear_vae", "audio_stats_override": ""}}
+        g["4"]["inputs"]["ref_latents"] = ["30", 0]
+    for i in range(count):
+        d, c, s = f"5{i}", f"6{i}", f"7{i}"
+        g[d] = {"class_type": "MAGI2Decode", "inputs": {
+            "samples": ["4", 0], "video_decoder": "auto", "audio_decoder": "auto", "tile_size": -1, "audio_stats_override": "", "clip_index": i}}
+        if still:
+            g[s] = {"class_type": "SaveImage", "inputs": {"images": [d, 0], "filename_prefix": f"studio/{job['id']}_{i}"}}
+        else:
+            picture = d
+            if job.get("first_frame") or job.get("last_frame"):
+                picture = f"8{i}"
+                g[picture] = {"class_type": "StudioMatchLook", "inputs": {"images": [d, 0], "first": bool(job.get("first_frame")), "last": bool(job.get("last_frame"))}}
+            g[c] = {"class_type": "CreateVideo", "inputs": {"images": [picture, 0], "audio": [d, 1], "fps": [d, 2]}}
+            g[s] = {"class_type": "SaveVideo", "inputs": {"video": [c, 0], "filename_prefix": f"studio/{job['id']}_{i}", "format": "mp4", "codec": "auto"}}
+    return g
+
+
+STAGES = {"1": "準備模型", "2": "讀提示詞", "3": "準備首圖與聲音", "22": "準備尾圖", "30": "編碼參考素材", "4": "顯影"}
+
+
+def stage_of(node: str) -> str:
+    return STAGES.get(node) or ("讀取素材" if node.startswith(("2", "4")) else "沖印與存檔")

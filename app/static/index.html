@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>聲畫台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%231c2521'/%3E%3Cpath d='M6 7h20v9H6z' fill='%232c7a58'/%3E%3Cpath d='M6 24l3-4 3 6 3-8 3 7 3-5 5 4' stroke='%23f0bf2d' stroke-width='2' fill='none'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chivo+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700;900&display=swap">
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+<header class="top">
+  <h1>聲畫台</h1>
+  <p id="machine" class="machine" aria-live="off"></p>
+</header>
+
+<main class="bench">
+  <section class="desk" aria-label="素材與提示詞">
+    <div class="tray" id="tray">
+      <h2>素材<small>都不放就是純文字出片</small></h2>
+      <div class="slots">
+        <button class="slot" data-slot="first" data-kind="image"><span>首圖</span></button>
+        <button class="slot" data-slot="last" data-kind="image"><span>尾圖<i>實驗</i></span></button>
+        <button class="slot wide" data-slot="sound" data-kind="audio"><span>自備聲音</span></button>
+      </div>
+      <div id="slot-notes"></div>
+      <ul class="refs" id="refs"></ul>
+      <button class="add-ref" id="add-ref">加參考素材（人物、場景、動作、音色）</button>
+      <button class="quiet" id="look" hidden>請助手先看過素材</button>
+    </div>
+
+    <div class="idea">
+      <label for="idea"><h2>想法</h2></label>
+      <textarea id="idea" rows="3" placeholder="例：下雨的夜市，賣麵的阿伯把最後一碗麵推給淋濕的女孩，說「趁熱吃」。"></textarea>
+      <div class="row">
+        <div class="seg" role="radiogroup" aria-label="改寫模式" id="mode">
+          <button role="radio" aria-checked="true" data-v="advanced" title="有運鏡、分鏡和聲音設計">進階</button>
+          <button role="radio" aria-checked="false" data-v="basic" title="只寫發生什麼事，不加鏡頭指示">基本</button>
+        </div>
+        <div class="seg" role="radiogroup" aria-label="提示詞語言" id="language">
+          <button role="radio" aria-checked="true" data-v="zh">中文</button>
+          <button role="radio" aria-checked="false" data-v="en">English</button>
+        </div>
+        <button class="do" id="write">寫成提示詞</button>
+      </div>
+    </div>
+
+    <div class="script">
+      <div class="script-head"><label for="prompt"><h2>提示詞</h2></label><button class="quiet" id="review">請助手檢查</button></div>
+      <textarea id="prompt" spellcheck="false" placeholder="可以直接寫，也可以讓助手寫。用獨立一行的「0.0–2.5 秒」分段，下方時間軸就會跟著排出來。"></textarea>
+      <ul class="notes" id="notes"></ul>
+    </div>
+  </section>
+
+  <section class="machine-side" aria-label="螢幕與時間軸">
+    <div class="monitor" id="monitor">
+      <div class="screen" id="screen"></div>
+      <div class="caption" id="caption"></div>
+    </div>
+
+    <div class="strip" id="strip">
+      <div class="strip-tools">
+        <button class="play" id="play" aria-label="播放">▶</button>
+        <output id="clock">0.0</output>
+        <button class="quiet" id="add-shot">加畫面段</button>
+        <button class="quiet" id="add-sound">加聲音</button>
+        <span class="spacer"></span>
+        <button class="grease" id="mark" hidden>標記這一秒的問題</button>
+        <button class="do small" id="revise" hidden>交給助手修</button>
+      </div>
+      <div class="lanes" id="lanes"></div>
+    </div>
+
+    <form class="order" id="order">
+      <div class="seg" id="shape" role="radiogroup" aria-label="畫幅">
+        <button type="button" role="radio" data-v="wide" aria-checked="true">橫</button><button type="button" role="radio" data-v="tall" aria-checked="false">直</button><button type="button" role="radio" data-v="square" aria-checked="false">方</button>
+      </div>
+      <label>尺寸<select id="quality"></select></label>
+      <label class="len">長度<input id="seconds" type="range" min="2" max="15" step="0.5" value="5"><output id="seconds-out">5 秒</output></label>
+      <label>每秒<select id="fps"><option value="12.5">12.5 格</option><option value="25">25 格</option></select></label>
+      <label>步數<select id="steps"><option value="8">8，較快</option><option value="16">16，動作較穩</option></select></label>
+      <label>版數<select id="variants"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+      <label>種子<input id="seed" inputmode="numeric" placeholder="隨機" size="9"></label>
+      <span class="spacer"></span>
+      <span class="eta" id="eta"></span>
+      <button type="button" class="quiet" id="still">先看一格</button>
+      <button class="roll" id="roll">出片</button>
+    </form>
+  </section>
+</main>
+
+<section class="shelf" aria-label="作品"><div id="queue"></div><div id="takes"></div></section>
+
+<dialog id="compare" class="compare">
+  <h2 id="compare-title"></h2>
+  <div class="cols"><div><h3>目前的提示詞</h3><div id="old" class="sheet"></div></div><div><h3>助手的版本</h3><div id="new" class="sheet"></div></div></div>
+  <p id="remark"></p>
+  <menu><button class="quiet" id="reject">保留目前的</button><button class="do" id="accept">換成助手的版本</button></menu>
+</dialog>
+
+<dialog id="marker" class="marker">
+  <h2>這一秒哪裡不對？</h2>
+  <div id="faults"></div>
+  <input id="fault-note" placeholder="補充（可不填），例：左手變成六根手指" aria-label="補充說明">
+  <menu><button class="quiet" id="mark-cancel">取消</button><button class="do" id="mark-save">畫上記號</button></menu>
+</dialog>
+
+<input type="file" id="file" hidden>
+<div id="toast" role="status"></div>
+<script type="module" src="static/app.js"></script>
+</body>
+</html>
