@@ -79,6 +79,8 @@ L4 慢，是因為記憶體裝不下整個模型，每一步都要從硬碟重�
 | `app/comfy_node/` | 尾圖、首尾圖反差修正的節點 |
 | `app/static/` | 網頁 |
 | `notebook/` | 筆記本每一格的原始內容 |
+| `tools/bench.py` | 依序出片並記錄時間和記憶體的實測腳本 |
+| `tools/measure_look.py` | 量成片的銳利度、反差和跳動 |
 
 改完執行 `python tools/build_notebook.py`，會把 `app/` 包進筆記本，產生單一檔案。模型版本和各元件的固定版本都集中在 `notebook/01_install.py` 開頭。
 
