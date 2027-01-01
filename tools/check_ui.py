@@ -1,0 +1,31 @@
+"""用無頭瀏覽器把素材盒從頭操作一遍，並拍下桌機和手機的畫面。先在 8290 開一個空白資料夾的聲畫台，目前資料夾要有 a.png b.png s.wav v.mp4，作品裡至少有一格靜態畫面。"""
+from playwright.sync_api import sync_playwright
+U="http://127.0.0.1:8290"
+with sync_playwright() as p:
+    b=p.chromium.launch(args=["--no-sandbox"])
+    def page(w,h):
+        c=b.new_context(viewport={"width":w,"height":h},locale="zh-TW"); g=c.new_page()
+        g.set_default_timeout(15000); g.on("pageerror",lambda e:print("JS錯誤",e)); g.goto(U,timeout=60000,wait_until="domcontentloaded"); g.wait_for_timeout(1500); return g
+    g=page(1440,900)
+    def say(t): d=g.evaluate("JSON.parse(localStorage.draft||'{}')"); print(t,"|",g.locator("#toast").inner_text(),"| 盒",g.locator("#box-items li").count(),"| 格",[k for k,v in (d.get('slots') or {}).items() if v],[r['role'] for r in d.get('refs') or []],"| 亮",g.locator(".put [aria-pressed=true]").all_inner_texts())
+    try:
+        g.screenshot(path="n0.png")
+        with g.expect_file_chooser() as f: g.click("#box-add")
+        print("多選",f.value.is_multiple()); f.value.set_files(["a.png","b.png","s.wav","v.mp4"]); g.wait_for_timeout(3500); say("上傳四個")
+        B=lambda t,n:g.locator("#box-items li",has_text=t).get_by_role("button",name=n,exact=True)
+        B("a.png","首圖").click(); say("a首圖"); B("b.png","首圖").click(); say("b換首圖"); B("b.png","首圖").click(); say("再按拿掉")
+        B("a.png","首圖").click(); B("a.png","參考").click(); B("b.png","尾圖").click(); B("v.mp4","參考").click(); B("s.wav","自備聲音").click(); say("放滿"); g.wait_for_timeout(300)
+        g.screenshot(path="n1.png",full_page=True)
+        g.locator("#box-items li",has_text="a.png").locator(".gone").click(); say("移除使用中的")
+        g.locator('[data-slot="first"] .drop-x').click(); say("格子按x"); g.locator("#refs .x").first.click(); say("參考按x")
+        g.locator('[data-slot="first"]').click(); print("點空格子沒事",g.locator("#box-items li").count())
+        g.evaluate("""async()=>{const c=document.createElement('canvas');c.width=c.height=64;const bl=await new Promise(r=>c.toBlob(r));for(const [T,k] of [['paste','clipboardData'],['drop','dataTransfer']]){const d=new DataTransfer();d.items.add(new File([bl],T+'.png',{type:'image/png'}));document.querySelector('#prompt').dispatchEvent(T==='paste'?new ClipboardEvent(T,{clipboardData:d,bubbles:true,cancelable:true}):new DragEvent(T,{dataTransfer:d,bubbles:true,cancelable:true}));await new Promise(r=>setTimeout(r,1500));}}"""); say("貼上加拖放")
+        g.locator("#box-items li",has_text="paste.png").locator(".gone").click(); g.wait_for_timeout(500); say("移除沒在用的")
+        g.locator(".take").first.click(); g.wait_for_timeout(500)
+        for n in ("當尾圖","當參考圖","放進素材盒","當首圖"): g.get_by_role("button",name=n,exact=True).first.click(); g.wait_for_timeout(700); say(n)
+        g.reload(); g.wait_for_timeout(1500); say("重新整理")
+    except Exception as e: print("停在",str(e)[:600]); g.screenshot(path="nerr.png")
+    g=page(390,844); B=lambda t,n:g.locator("#box-items li",has_text=t).get_by_role("button",name=n,exact=True)
+    for t,n in (("a.png","首圖"),("b.png","參考"),("s.wav","自備聲音")): B(t,n).click()
+    g.wait_for_timeout(300); g.screenshot(path="nm.png",full_page=True); print("橫向溢出",g.evaluate("document.documentElement.scrollWidth-innerWidth"))
+    b.close()
