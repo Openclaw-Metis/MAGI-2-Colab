@@ -2,7 +2,7 @@
 
 用自己的 Colab 跑 [MAGI-2](https://huggingface.co/sand-ai/MAGI-2)，一次生成畫面和立體聲。ComfyUI 只在背景當引擎，所有操作都在聲畫台網頁裡。
 
-**先選顯示卡：**「執行階段 → 變更執行階段類型」選 **G4**，或 **A100 加大量 RAM**。然後由上往下執行 ①②③④。
+**先選顯示卡：**「執行階段 → 變更執行階段類型」選 **G4** 或 **A100**，有大量 RAM 的 A100 最好。L4 和 T4 太小，不能用。然後由上往下執行 ①②③④。
 
 **目前是測試版：**在標準記憶體的 A100 和 L4 上跑過。這兩種都裝不下整個模型，5 秒試片分別要約 21 和 45 分鐘；一次出 4 版最划算，A100 上共約 28 分鐘。G4 和 A100 加大量 RAM 裝得下，照理快很多，但還沒有實測。
 
@@ -20,6 +20,7 @@
 - **先看一格：**先試幾張靜態畫面，挑中的那張可以直接拿去當首圖、尾圖或參考圖。
 - **提示詞助手：**照 [magi-skills](https://github.com/SandAI-org/magi-skills) 的規則改寫，有進階、基本、檢查和修片四種用法。寫稿和檢查之前都會先看過你放的圖片和影片、聽過聲音，看到什麼會列出來讓你改。修片時也會看成片的影格。全部在這台機器上跑，不用金鑰。
 - **修片：**看成片時標記哪一秒有什麼問題，交給助手修提示詞，新舊並排給你選。
+- **接著拍：**從成片的最後一格繼續拍下一支，幾支可以合併成一支下載。
 - **逐步顯影：**每走完一步就更新會動的預覽，不對勁可以提早取消。
 
 **授權：**這個專案和 MAGI-2 一樣，採 [MAGI Model Community License Agreement v1.0](https://github.com/Openclaw-Metis/MAGI-2-Colab/blob/main/LICENSE)，**僅限非商業用途**，成片也不能拿去訓練其他模型。MAGI 素材 Copyright © 2026 SANDAI PTE. LIMITED。本專案與 Sand.ai 無關，也未獲其背書。各元件的來源與授權列在[專案頁](https://github.com/Openclaw-Metis/MAGI-2-Colab)和 [NOTICE](https://github.com/Openclaw-Metis/MAGI-2-Colab/blob/main/NOTICE)。

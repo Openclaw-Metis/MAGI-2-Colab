@@ -316,6 +316,8 @@ class Studio:
         while not self.engine["up"] and not job.get("cancelled"):  # 上一支把它弄停了，等筆記本重開它
             job["stage"] = "等影片引擎重開"
             await asyncio.sleep(1)
+        if self.engine.get("state") == "loading":
+            job["stage"] = "等模型讀進記憶體"
         client = uuid.uuid4().hex
         pid = None
         while not await self.follow(job, client, pid):  # 連線斷了但片還在算，接回去繼續看

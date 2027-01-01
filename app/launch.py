@@ -22,7 +22,8 @@ COMMANDS = {
 CORE = tuple(COMMANDS)
 PROBES = {"ComfyUI": "8188/api/system_stats", "提示詞助手": "8191/", "聲畫台": "8190/api/idle"}
 LOGS = {"ComfyUI": "/content/comfyui.log", "提示詞助手": "/content/writer.log", "聲畫台": "/content/studio.log"}
-env = dict(os.environ, COMFY_DIR=str(COMFY), SKILL_DIR="/content/magi-skills")
+env = dict(os.environ, COMFY_DIR=str(COMFY), SKILL_DIR="/content/magi-skills",
+           NUMPY_MADVISE_HUGEPAGE="0")  # 記憶體塞滿模型後，要整塊大記憶體頁會讓系統一直搬移，出片後的修色從幾秒變成十幾分鐘
 
 
 def ask(path: str, data: dict | None = None):
