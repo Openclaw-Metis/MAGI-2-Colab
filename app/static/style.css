@@ -167,6 +167,8 @@ dialog menu{display:flex;justify-content:flex-end;gap:8px;margin:14px 0 0;paddin
 .sheet .ins{background:#c9e4d5}
 #remark{white-space:pre-wrap;margin:12px 0 0;font-size:14px;color:var(--soft)}
 .marker{width:min(480px,92vw)}
+#script{width:min(680px,92vw)}
+#script-text{white-space:pre-wrap;height:auto;max-height:60vh}
 #faults{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
 #faults button{border:1px solid var(--line);background:var(--paper);border-radius:5px;padding:5px 11px}
 #faults button[aria-pressed=true]{background:var(--grease);border-color:#b98d10}
