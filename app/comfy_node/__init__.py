@@ -257,6 +257,27 @@ class StudioSampler:
             return run(**kwargs)
 
 
+class StudioTidyEnd:
+    CATEGORY = "MAGI-2 Studio"
+    RETURN_TYPES = ("IMAGE", "AUDIO", "FLOAT")
+    FUNCTION = "apply"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"images": ("IMAGE",), "audio": ("AUDIO",), "fps": ("FLOAT", {"default": 12.5, "forceInput": True}), "keep_end": ("BOOLEAN", {"default": False})}}
+
+    def apply(self, images, audio, fps, keep_end):
+        from .tidy import frames_to_keep
+
+        small = (images[:, ::8, ::8].mean(-1) * 255).cpu().numpy()
+        keep, new_fps = frames_to_keep(small, fps, keep_end)
+        if len(keep) == len(images):
+            return (images, audio, fps)
+        print(f"[studio] 收尾：{len(images)} 格留 {len(keep)} 格，每秒 {fps:g} 變 {new_fps:g} 格", flush=True)
+        sound = audio["waveform"][..., :round(len(keep) / new_fps * audio["sample_rate"])].contiguous()
+        return (images[keep], {"waveform": sound, "sample_rate": audio["sample_rate"]}, new_fps)
+
+
 class StudioKeepClip:
     """把解碼前的成片存成小檔案（試片約 1 MB），之後要放大就不必重新出片。"""
 
@@ -344,4 +365,4 @@ try:
 except ImportError:  # 單獨測試這個檔案時沒有 ComfyUI
     pass
 
-NODE_CLASS_MAPPINGS = {"StudioLastFrame": StudioLastFrame, "StudioSampler": StudioSampler, "StudioMatchLook": StudioMatchLook, "StudioPreload": StudioPreload, "StudioKeepClip": StudioKeepClip, "StudioOpenClip": StudioOpenClip}
+NODE_CLASS_MAPPINGS = {"StudioLastFrame": StudioLastFrame, "StudioSampler": StudioSampler, "StudioMatchLook": StudioMatchLook, "StudioPreload": StudioPreload, "StudioTidyEnd": StudioTidyEnd, "StudioKeepClip": StudioKeepClip, "StudioOpenClip": StudioOpenClip}

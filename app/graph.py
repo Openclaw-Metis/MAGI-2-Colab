@@ -83,7 +83,8 @@ def build(job: dict, compute: str, keep_in_ram: bool, budget: dict | None = None
                 picture = f"8{i}"
                 g[picture] = {"class_type": "StudioMatchLook", "inputs": {"images": [d, 0], "first": bool(job.get("first_frame")), "last": bool(job.get("last_frame"))}}
             g[f"9{i}"] = {"class_type": "StudioKeepClip", "inputs": {"samples": ["4", 0], "clip_index": i, "filename_prefix": f"studio/{job['id']}_{i}"}}
-            g[c] = {"class_type": "CreateVideo", "inputs": {"images": [picture, 0], "audio": [d, 1], "fps": [d, 2]}}
+            g[f"tidy{i}"] = {"class_type": "StudioTidyEnd", "inputs": {"images": [picture, 0], "audio": [d, 1], "fps": [d, 2], "keep_end": bool(job.get("last_frame"))}}
+            g[c] = {"class_type": "CreateVideo", "inputs": {"images": [f"tidy{i}", 0], "audio": [f"tidy{i}", 1], "fps": [f"tidy{i}", 2]}}
             g[s] = {"class_type": "SaveVideo", "inputs": {"video": [c, 0], "filename_prefix": f"studio/{job['id']}_{i}", "format": "mp4", "codec": "auto"}}
     return g
 
@@ -119,12 +120,13 @@ def enlarge(job: dict, clip_path: str) -> dict:
         "11": {"class_type": "MAGI2Refiner", "inputs": {"samples": ["10", 0], "positive": ["10", 1], **REFINER, "size": "Trained size (about 2.1x)", "seed": int(job["seed"]),
                                                        "noise": 220, "text": "Plain prompt", "enabled": True, "seconds_at_once": 0.0, "picture_parts": 0}},
         "50": {"class_type": "MAGI2Decode", "inputs": {"samples": ["11", 0], "video_decoder": "auto", "audio_decoder": "auto", "tile_size": -1, "audio_stats_override": "", "clip_index": 0}},
-        "60": {"class_type": "CreateVideo", "inputs": {"images": ["50", 0], "audio": ["50", 1], "fps": ["50", 2]}},
+        "90": {"class_type": "StudioTidyEnd", "inputs": {"images": ["50", 0], "audio": ["50", 1], "fps": ["50", 2], "keep_end": held["last"]}},
+        "60": {"class_type": "CreateVideo", "inputs": {"images": ["90", 0], "audio": ["90", 1], "fps": ["90", 2]}},
         "70": {"class_type": "SaveVideo", "inputs": {"video": ["60", 0], "filename_prefix": f"studio/{job['id']}_0", "format": "mp4", "codec": "auto"}},
     }
     if any(held.values()):
         g["80"] = {"class_type": "StudioMatchLook", "inputs": {"images": ["50", 0], **held}}
-        g["60"]["inputs"]["images"] = ["80", 0]
+        g["90"]["inputs"]["images"] = ["80", 0]
     return g
 
 
