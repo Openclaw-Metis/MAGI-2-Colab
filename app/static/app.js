@@ -290,8 +290,8 @@ function drawNow() {  // 正在出的片永遠看得到，不管畫面上開著�
   const st = S.server, job = st?.job; $("now").hidden = !job; if (!job) return;
   const part = job.progress || 0, n = st.queue.length;
   $("now-stage").textContent = job.stage === "顯影" ? `顯影 第 ${job.step}／${job.steps} 步` : job.stage; $("now-bar").value = part;
-  $("now-left").textContent = `${Math.round(part * 100)}%，${job.eta ? `約剩 ${mins(job.eta)}` : `已經 ${mins(st.now - job.began)}`}`;
-  $("now-what").textContent = `${job.enlarge ? "放大 " : ""}${QUALITIES[job.quality]} ${job.still ? "一格" : `${job.seconds} 秒`}${job.variants > 1 ? ` ×${job.variants}` : ""}${n ? `，後面還有 ${n} 支` : ""}`;
+  $("now-left").textContent = `${Math.round(part * 100)}%，${job.eta ? `約剩 ${mins(job.eta)}` : `已經 ${mins(st.now - job.began)}`}${n ? `，後面還有 ${n} 支` : ""}`;
+  $("now-what").textContent = `${job.enlarge ? "放大 " : ""}${QUALITIES[job.quality]} ${job.still ? "一格" : `${job.seconds} 秒`}${job.variants > 1 ? ` ×${job.variants}` : ""}`;
   $("now-back").hidden = !S.take;
 }
 $("now-look").onclick = () => { if (S.take) showTake(null); $("monitor").scrollIntoView({ block: "center", behavior: "smooth" }); };
