@@ -240,10 +240,19 @@ function drawTray() {  // 格子只顯示這支片用了什麼，要換東西都
   }));
   $("slot-notes").replaceChildren(...["first", "last", "sound"].map((as) => [assets.get(S.slots[as]), USES[as].name]).filter(([a]) => a?.seen).map(([a, n]) => el("label", {}, `助手${a.kind === "audio" ? "聽" : "看"}到的${n}，可以改`, seenBox(a, n))));
   $("look").hidden = !inUse().some((a) => !a.seen);
+  endsRef();
   const past = S.server?.takes.find((t) => t.id === S.after); $("after").hidden = !S.after; $("after-text").textContent = `接在${past ? ` ${clockOf(past)} 那支` : "上一支"}後面拍，從它的最後一格開始`;
   $("idea").placeholder = S.after ? "接下來發生什麼？例：女孩喝了一口湯，抬頭笑著說「好喝」。" : IDEA;
   drawBox(); promptChanged(); estimate();
 }
+function endsRef() {  // 只在長片出現，短片用不到
+  const ends = ["first", "last"].map((k) => assets.get(S.slots[k])).filter((a) => a && !isUsed(a, "ref"));
+  $("ends-ref").hidden = !ends.length || seconds() < 8; $("ends-ref").title = "長片或大動作時，人物在中段比較不會走樣。會多用一點記憶體";
+}
+$("ends-ref").onclick = () => {
+  for (const k of ["first", "last"]) { const a = assets.get(S.slots[k]); if (a && !isUsed(a, "ref")) S.refs.push({ id: a.id, role: "人物外觀", note: `和${USES[k].name}是同一個人` }); }
+  drawTray(); toast(`加進參考了。提示詞裡寫 ${refTags().filter((r) => r.note?.startsWith("和")).map((r) => r.tag).join("、")} 是同一個人，助手也會照寫`, 6000);
+};
 const IDEA = $("idea").placeholder, clockOf = (t) => new Date(t.created * 1000).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
 $("after-off").onclick = () => { S.after = null; drawTray(); };
 
@@ -456,7 +465,7 @@ async function tick() {
 function choose(id, v) { $(id).querySelectorAll("button").forEach((b) => (b.ariaChecked = String(b.dataset.v === v))); }
 for (const [id, key] of [["shape", "shape"], ["mode", "mode"], ["language", "language"]]) $(id).onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S[key] = b.dataset.v; choose(id, b.dataset.v); if (key === "shape") { sizes(); drawScreen(); estimate(); } saveDraft(); };
 function sizes() { const q = $("quality").value || "draft"; $("quality").replaceChildren(...Object.entries(QUALITIES).map(([k, n]) => el("option", { value: k, textContent: `${n} ${DIMS[S.shape][k]}` }))); $("quality").value = q; }
-function lengthChanged() { $("seconds-out").textContent = `${seconds()} 秒`; if (!S.take) promptChanged(); estimate(); }
+function lengthChanged() { $("seconds-out").textContent = `${seconds()} 秒`; endsRef(); if (!S.take) promptChanged(); estimate(); }
 $("seconds").oninput = lengthChanged; for (const id of ["quality", "fps", "steps", "variants"]) $(id).onchange = () => { estimate(); saveDraft(); };
 $("prompt").oninput = () => { S.review = null; if (S.take) showTake(null); promptChanged(); }; $("idea").oninput = saveDraft;
 let toastTimer; function toast(text, ms = 2600, label, act) { const t = $("toast"); t.replaceChildren(text, ...(label ? [el("button", { type: "button", textContent: label, onclick: () => { t.classList.remove("show"); act().catch(() => {}); } })] : [])); t.classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), ms); }

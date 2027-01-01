@@ -114,7 +114,7 @@ def room(m: dict, job: dict) -> tuple[float, float]:
     """(記憶體放多少權重, 顯示記憶體算完一步還能放多少權重)，單位 GB。"""
     tokens, clips = tokens_of(job), job["variants"]
     extra = 0.1 * max(0.0, tokens * clips - (60 if clips > 1 else 40))  # 片越長、版越多，每一步留在記憶體的中間結果越大，模型要多讓一點位子
-    extra += 0.25 * max(0.0, m["ram_gb"] - 84)  # 鎖住的權重實際會多佔約 15%。167 GB 的機器照 18 GB 留，讀到一半就把記憶體用完
+    extra += 0.35 * max(0.0, m["ram_gb"] - 84)  # 鎖住的權重和搬運用的暫存實際多佔不少。167 GB 的機器只照 18 GB 留，讀到一半就把記憶體用完；留 21 GB 時 896×512、25 格只剩 4 GB
     ram = float(min(MODEL_GB, max(8, int(m["ram_gb"] - 18 - (7 if clips > 1 else 0) - extra))))  # 多支同時走時少留 4 GB，A100 就只剩 0.8 GB 可用
     # 一步運算要用的顯示記憶體：單支是節點作者量的公式，多支是在 A100 上五支一起出量到的
     working = 3.5 + 0.21 * tokens if clips == 1 else 4.0 + 0.092 * tokens * clips
