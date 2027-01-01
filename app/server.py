@@ -476,7 +476,11 @@ class Studio:
 
     async def estimate(self, request: web.Request) -> web.Response:
         q = dict(request.query)
-        w, h = graph.frame_size(q["shape"], q["quality"])
+        job = {"shape": q["shape"], "quality": q["quality"], "still": False, "seconds": float(q["seconds"]), "fps": float(q["fps"]), "steps": int(q["steps"]),
+               "variants": int(q.get("variants", 1)), "refs": [None] * int(q.get("refs", 0))}
+        if (seconds := machine.guess_seconds(self.machine, job)) is not None:
+            return web.json_response({"seconds": seconds})
+        w, h = graph.frame_size(q["shape"], q["quality"])  # 整個模型放得進記憶體時，節點會照之前出過的片按比例估
         params = {"model": graph.MODEL, "speed_mode": "Exact", "width": w, "height": h, "seconds": q["seconds"], "fps": q["fps"], "steps": q["steps"], "batch": q.get("variants", 1)}
         async with self.http.get(f"{COMFY}/magi2/estimate", params=params) as r:
             return web.json_response(await r.json())

@@ -249,9 +249,10 @@ $("still").onclick = () => roll(true).catch(() => {});
 $("order").onsubmit = (e) => e.preventDefault();
 
 const mins = (s) => (s == null ? "" : s < 60 ? `${Math.round(s)} 秒` : `${Math.floor(s / 60)} 分 ${Math.round(s % 60)} 秒`);
+const about = (s) => (s < 180 ? mins(s) : `${Math.round(s / 60)} 分鐘`);  // 估的時間不寫到秒
 async function estimate() {
-  const q = new URLSearchParams({ shape: S.shape, quality: $("quality").value, seconds: seconds(), fps: $("fps").value, steps: $("steps").value, variants: $("variants").value });
-  try { const { seconds: s } = await (await fetch(`api/estimate?${q}`)).json(); const n = +$("variants").value; $("eta").textContent = s ? `約 ${mins(s)}${n > 1 ? `，平均一版 ${mins(s / n)}` : ""}` : ""; } catch { $("eta").textContent = ""; }
+  const q = new URLSearchParams({ shape: S.shape, quality: $("quality").value, seconds: seconds(), fps: $("fps").value, steps: $("steps").value, variants: $("variants").value, refs: S.refs.length });
+  try { const { seconds: s } = await (await fetch(`api/estimate?${q}`)).json(); const n = +$("variants").value; $("eta").textContent = s ? `約 ${about(s)}${n > 1 ? `，平均一版 ${about(s / n)}` : ""}` : ""; } catch { $("eta").textContent = ""; }
 }
 
 // ---------- 螢幕 ----------

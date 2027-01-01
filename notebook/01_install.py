@@ -1,7 +1,7 @@
 #@title ① 檢查環境並安裝（不符合就停下，不會安裝）
 #@markdown 模型版本。預設是同尺寸裡誤差最低的一版。
 MODEL = "entropack-pe-2.2b"  #@param ["entropack-pe-2.2b", "entropack-pe-1.8b", "qtip2"]
-#@markdown 顯示卡或記憶體太小時仍然安裝（例如 L4：能跑，但 5 秒試片要將近一小時）。
+#@markdown 模型放不進記憶體時仍然安裝。能跑，但每一步都要重讀硬碟：5 秒試片在 A100 標準記憶體約 21 分鐘，L4 約 45 分鐘。
 ALLOW_SLOW = False  #@param {type:"boolean"}
 import base64, hashlib, io, os, shutil, signal, subprocess, sys, zipfile
 from pathlib import Path
@@ -34,7 +34,7 @@ have = (COMFY / "models/diffusion_models" / FOLDER / "model.safetensors.index.js
 if not have and free < SIZE_GB + 32:
     raise SystemExit(f"硬碟只剩 {free:.0f} GB，這一版連同文字編碼器需要約 {SIZE_GB + 32} GB。請換一台執行階段。")
 if vram + ram < SIZE_GB * 0.93 + 45:  # 放不進記憶體的部分，每一步都要從硬碟重讀
-    print("這台機器的記憶體裝不下整個模型，每一步都要從硬碟重讀，會非常慢。")
+    print("這台機器的記憶體裝不下整個模型，每一步都要從硬碟重讀，所以比較慢。一次出 4 版最划算，花的時間和 1 版差不多。")
     if not ALLOW_SLOW:
         raise SystemExit("建議改選 G4，或 A100 加大量 RAM。真的要用這台，勾選 ALLOW_SLOW 再重跑。沒有安裝任何東西。")
 
