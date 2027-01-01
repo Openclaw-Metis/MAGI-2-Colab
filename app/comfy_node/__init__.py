@@ -179,4 +179,40 @@ class StudioSampler:
             return run(**kwargs)
 
 
-NODE_CLASS_MAPPINGS = {"StudioLastFrame": StudioLastFrame, "StudioSampler": StudioSampler, "StudioMatchLook": StudioMatchLook}
+class StudioPreload:
+    CATEGORY = "MAGI-2 Studio"
+    RETURN_TYPES = ()
+    FUNCTION = "apply"
+    OUTPUT_NODE = True
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"model": ("MAGI2_MODEL",)}}
+
+    @classmethod
+    def IS_CHANGED(cls, **_):
+        return float("nan")  # 每次都要確認模型還在不在記憶體，不能用上次的結果
+
+    def apply(self, model):
+        from . import preload
+
+        return {"ui": {"preload": [dict(preload.load(_module, model))]}}
+
+
+def _routes() -> None:
+    from aiohttp import web
+    from server import PromptServer
+
+    from . import preload
+
+    @PromptServer.instance.routes.get("/studio/preload")
+    async def state(_request):
+        return web.json_response(preload.STATE)
+
+
+try:
+    _routes()
+except ImportError:  # 單獨測試這個檔案時沒有 ComfyUI
+    pass
+
+NODE_CLASS_MAPPINGS = {"StudioLastFrame": StudioLastFrame, "StudioSampler": StudioSampler, "StudioMatchLook": StudioMatchLook, "StudioPreload": StudioPreload}

@@ -23,21 +23,30 @@ def frame_size(shape: str, quality: str) -> tuple[int, int]:
     return SIZES[shape][quality]
 
 
-def build(job: dict, compute: str, keep_in_ram: bool) -> dict:
+def load_model(compute: str, keep_in_ram: bool, budget: dict | None) -> dict:
+    return {"class_type": "MAGI2LoadModel", "inputs": {
+        "model": MODEL, "ram_gb": 0.0, "vram_preset": "Auto (Detect GPU)", "direct_io": os.environ.get("STUDIO_DIRECT_IO", "1") == "1",
+        "keep_in_ram": keep_in_ram, "entropack_compute": compute, **(budget or {})}}
+
+
+def preload(compute: str, budget: dict) -> dict:
+    return {"1": load_model(compute, True, budget), "2": {"class_type": "StudioPreload", "inputs": {"model": ["1", 0]}}}
+
+
+def build(job: dict, compute: str, keep_in_ram: bool, budget: dict | None = None) -> dict:
     """job 的素材欄位都是 ComfyUI input 資料夾裡的檔名，或 (種類, 絕對路徑)。"""
     width, height = frame_size(job["shape"], job["quality"])
     count = int(job.get("variants", 1))
     still = job.get("still", False)
     g: dict[str, dict] = {
-        "1": {"class_type": "MAGI2LoadModel", "inputs": {
-            "model": MODEL, "ram_gb": 0.0, "vram_preset": "Auto (Detect GPU)", "direct_io": os.environ.get("STUDIO_DIRECT_IO", "1") == "1", "keep_in_ram": keep_in_ram, "entropack_compute": compute}},
+        "1": load_model(compute, keep_in_ram, budget),
         "2": {"class_type": "MAGI2W4A8TextEncode", "inputs": {"text_encoder": "auto", "prompt": to_model_prompt(job["prompt"]), "tokenizer_dir": ""}},
         "3": {"class_type": "MAGI2EmptyLatent", "inputs": {
             "width": width, "height": height, "seconds": 0.0 if still else float(job["seconds"]), "fps": float(job["fps"]),
             "batch_size": count, "vae_name": "auto"}},
         "4": {"class_type": "StudioSampler", "inputs": {
             "model": ["1", 0], "positive": ["2", 0], "latent_image": ["3", 0], "seed": int(job["seed"]), "steps": int(job["steps"]),
-            "sampler_name": "unipc2_bh2_logsnr", "scheduler": "magi2_shifted", "speed_mode": "Exact", "live_metrics": True,
+            "sampler_name": "unipc2_bh2_logsnr", "scheduler": "magi2_shifted", "speed_mode": os.environ.get("STUDIO_SPEED_MODE", "Exact"), "live_metrics": True,
             "top_k": 8, "video_shift": 7.0, "audio_shift": 3.0, "attention_backend": "Mamad Attention", "grow": "Off"}},
     }
     if job.get("first_frame"):

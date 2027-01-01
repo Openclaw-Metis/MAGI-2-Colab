@@ -87,7 +87,7 @@ TESTS = {
 }
 
 WORK.mkdir(parents=True, exist_ok=True)
-done = {json.loads(line)["name"] for line in LOG.read_text().splitlines()} if LOG.exists() else set()
+done = {row["name"] for row in map(json.loads, LOG.read_text().splitlines()) if not row["error"]} if LOG.exists() else set()
 for name in [a for a in sys.argv[2:] if not a.startswith("--")]:
     if name in done:
         continue

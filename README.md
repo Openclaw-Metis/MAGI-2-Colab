@@ -10,7 +10,7 @@ MAGI-2 一次生成畫面和立體聲，所以聲畫台的中心是一條聲畫�
 
 1. 在 Colab 開啟 [`MAGI-2_聲畫台.ipynb`](https://colab.research.google.com/github/Openclaw-Metis/MAGI-2-Colab/blob/main/MAGI-2_%E8%81%B2%E7%95%AB%E5%8F%B0.ipynb)。
 2. 「執行階段 → 變更執行階段類型」選 **G4**，或 **A100 加大量 RAM**。只有 L4 時也能跑，要在 ① 勾選 `ALLOW_SLOW`。
-3. 依序執行 ① 檢查與安裝、② 下載模型、③ 啟動，再點出現的「打開聲畫台」。
+3. 依序執行 ① 檢查與安裝、② 下載模型、③ 把模型讀進記憶體（可以跳過）、④ 啟動，再點出現的「打開聲畫台」。
 
 每次開機都要重新下載約 167 GB。左側「🔑 密鑰」新增唯讀的 `HF_TOKEN`，下載比較不會被限速。
 
@@ -74,9 +74,11 @@ L4 慢，是因為記憶體裝不下整個模型，每一步都要從硬碟重�
 |---|---|
 | `app/server.py` | 網頁伺服器、排程、素材與作品 |
 | `app/graph.py` | 把設定轉成 ComfyUI 工作流 |
+| `app/machine.py` | 看機器有多少資源，決定模型放哪裡 |
+| `app/launch.py` | 啟動和看管背景程序，筆記本的 ③ 和 ④ 共用 |
 | `app/writer.py` | 提示詞助手的推論程序 |
 | `app/assistant.py` | 助手的規則與輸出格式 |
-| `app/comfy_node/` | 尾圖、首尾圖反差修正的節點 |
+| `app/comfy_node/` | 尾圖、首尾圖反差修正、預先讀取模型的節點 |
 | `app/static/` | 網頁 |
 | `notebook/` | 筆記本每一格的原始內容 |
 | `tools/bench.py` | 依序出片並記錄時間和記憶體的實測腳本 |

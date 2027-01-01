@@ -323,7 +323,7 @@ async function tick() {
     $("machine").textContent = l.vram == null ? m.gpu : `${m.gpu}　顯存 ${l.vram}/${m.vram_gb}G　記憶體 ${l.ram}/${m.ram_gb}G　硬碟剩 ${l.disk_free}G　作品存在${st.saved_to}`;
     if (fresh?.length && !S.take) showTake(fresh.at(-1)); else { drawScreen(); drawShelf(); }
     if (fresh?.length) estimate();
-  } catch { $("machine").textContent = "連不上執行階段，請回筆記本看第三格是否還在執行"; }
+  } catch { $("machine").textContent = "連不上執行階段，請回筆記本看 ④ 是否還在執行"; }
 }
 function choose(id, v) { $(id).querySelectorAll("button").forEach((b) => (b.ariaChecked = String(b.dataset.v === v))); }
 for (const [id, key] of [["shape", "shape"], ["mode", "mode"], ["language", "language"]]) $(id).onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S[key] = b.dataset.v; choose(id, b.dataset.v); if (key === "shape") { sizes(); drawScreen(); estimate(); } saveDraft(); };

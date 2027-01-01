@@ -20,6 +20,7 @@ from aiohttp import web
 
 import assistant
 import graph
+import machine
 
 HERE = Path(__file__).resolve().parent
 COMFY_DIR = Path(os.environ.get("COMFY_DIR", "/content/ComfyUI"))
@@ -33,8 +34,6 @@ ASSETS, TAKES = DATA / "素材", DATA / "作品"
 CACHE = Path("/tmp/studio")
 INPUT = COMFY_DIR / "input"
 MAX_UPLOAD = 300 * 2**20
-TESTED = ("L4",)  # 完整跑過測試的顯示卡；其他卡在網頁上會提醒先出一支試片
-SHARED_CARD_GB = 60  # 夠大才讓助手和出片同時佔用顯示卡；40 GB 的 A100 也要輪流用
 
 
 def run(*cmd: str) -> str:
@@ -79,21 +78,11 @@ class Studio:
         self.write_task: asyncio.Task | None = None
         self.wake = asyncio.Event()
         self.last_seen = time.time()
-        self.machine = {"gpu": "", "vram_gb": 0.0, "compute": "BF16 (Exact)", "keep": False}
+        self.machine = {"gpu": "", "vram_gb": 0.0, "compute": "BF16 (Exact)", "keep": False, "shares_card": False}
         self.load = {}
         self.http: aiohttp.ClientSession | None = None
 
     # ---------- 機器 ----------
-    def read_machine(self) -> None:
-        import psutil
-
-        name, total, cap = [x.strip() for x in run("nvidia-smi", "--query-gpu=name,memory.total,compute_cap", "--format=csv,noheader,nounits").strip().split(",")]
-        ram = psutil.virtual_memory().total / 2**30
-        self.machine = {"gpu": name, "vram_gb": round(float(total) / 1024, 1), "ram_gb": round(ram, 1),
-                        # INT8 專家核心需要 RTX 40 系列以後的架構（8.9 以上）；A100 是 8.0，只能用 16 位元
-                        "compute": os.environ.get("STUDIO_COMPUTE") or ("INT8 (Fast)" if float(cap) >= 8.9 else "BF16 (Exact)"),
-                        "keep": ram > 120, "tested": any(n in name for n in TESTED)}
-
     async def watch_machine(self) -> None:
         import psutil
 
@@ -109,7 +98,7 @@ class Studio:
 
     @property
     def shares_card(self) -> bool:
-        return self.machine["vram_gb"] >= SHARED_CARD_GB
+        return self.machine["shares_card"]
 
     # ---------- 素材 ----------
     async def add_asset(self, request: web.Request) -> web.Response:
@@ -214,7 +203,7 @@ class Studio:
             if a.get(key):
                 full[field] = self.to_comfy(a[key])
         full["references"] = [(self.assets[r["id"]]["kind"], str(self.asset_path(r["id"]))) for r in job["refs"]]
-        return graph.build(full, self.machine["compute"], self.machine["keep"])
+        return graph.build(full, self.machine["compute"], self.machine["keep"], machine.budget(self.machine, job))
 
     async def worker(self) -> None:
         while True:
@@ -557,7 +546,7 @@ def make_app(studio: Studio, gated: bool) -> web.Application:
 
 async def main() -> None:
     studio = Studio()
-    studio.read_machine()
+    studio.machine = machine.read()
     studio.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=10))
     for gated, port in ((False, PORT), *(((True, PUBLIC_PORT),) if PASSWORD else ())):
         runner = web.AppRunner(make_app(studio, gated), access_log=None)

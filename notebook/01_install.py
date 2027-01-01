@@ -3,7 +3,7 @@
 MODEL = "entropack-pe-2.2b"  #@param ["entropack-pe-2.2b", "entropack-pe-1.8b", "qtip2"]
 #@markdown 顯示卡或記憶體太小時仍然安裝（例如 L4：能跑，但 5 秒試片要將近一小時）。
 ALLOW_SLOW = False  #@param {type:"boolean"}
-import base64, io, os, shutil, subprocess, sys, zipfile
+import base64, hashlib, io, os, shutil, signal, subprocess, sys, zipfile
 from pathlib import Path
 
 # 版本集中在這裡；要換量化版或更新節點，只改這一段
@@ -62,8 +62,17 @@ if NEEDS_ENTROPACK:
 
 # 聲畫台本體：下一行是 app/ 資料夾的壓縮檔，原始碼在專案頁
 APP_ZIP = "__APP_ZIP__"
-shutil.rmtree(APP, ignore_errors=True)
-zipfile.ZipFile(io.BytesIO(base64.b64decode(APP_ZIP))).extractall(APP)
+mark, version = APP / ".version", hashlib.sha256(APP_ZIP.encode()).hexdigest()
+if not mark.exists() or mark.read_text() != version:
+    for f in Path("/content/.studio").glob("*"):  # 換了版本才收掉正在跑的舊程序
+        try:
+            os.killpg(int(f.read_text()), signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
+    sys.modules.pop("launch", None)
+    shutil.rmtree(APP, ignore_errors=True)
+    zipfile.ZipFile(io.BytesIO(base64.b64decode(APP_ZIP))).extractall(APP)
+    mark.write_text(version)
 link = COMFY / "custom_nodes" / "magi2_studio"
 if not link.is_symlink():
     link.symlink_to(APP / "comfy_node", target_is_directory=True)
