@@ -310,14 +310,20 @@ $("order").onsubmit = (e) => e.preventDefault();
 const mins = (s) => (s == null ? "" : s < 60 ? `${Math.round(s)} 秒` : `${Math.floor(s / 60)} 分 ${Math.round(s % 60)} 秒`);
 const about = (s) => (s < 180 ? mins(s) : `${Math.round(s / 60)} 分鐘`);  // 估的時間不寫到秒
 let asking = 0;
+const costOf = async (o) => (await fetch("api/estimate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(o) })).json();
 async function estimate() {
   const mine = ++asking; await new Promise((r) => setTimeout(r, 120)); if (mine !== asking) return;  // 拉長度時不必每一格都問
   try {
-    const { seconds: s, still, no, no_still } = await (await fetch("api/estimate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(order(false)) })).json(); if (mine !== asking) return;
+    const { seconds: s, still, no, no_still } = await costOf(order(false)); if (mine !== asking) return;
     S.no = no; S.noStill = no_still; stillCost(s, still); const n = +$("variants").value;
     $("eta").textContent = s && !no ? `約 ${about(s)}${n > 1 ? `，平均一版 ${about(s / n)}` : ""}` : "";
   } catch { $("eta").textContent = ""; }
-  allow();
+  allow(); await bigger(mine);
+}
+async function bigger(mine) {  // 試片裡人物的臉只有二十幾個像素，長片一動就糊。實測放大一級最有效，跑得動才提
+  const b = $("bigger"), due = (S.slots.first || S.slots.last) && seconds() >= 8 && $("quality").value === "draft"; if (!due) { b.hidden = true; return; }
+  const to = await costOf({ ...order(false), quality: "standard" }).catch(() => null); if (mine !== asking) return;
+  b.hidden = !to || !!to.no; b.textContent = `改用 ${DIMS[S.shape].standard}，人物的臉清楚很多${to?.seconds ? `（約 ${about(to.seconds)}）` : ""}`; b.title = "試片的臉很小，長片裡轉身、走動時容易糊掉走樣"; b.onclick = () => change({ quality: "standard" });
 }
 function allow() {  // 跑不動的組合直接擋下，說明原因，並給一按就改好的做法
   const empty = !$("prompt").value.trim(), no = S.no; $("roll").disabled = empty || !!no; $("still").disabled = empty || !!S.noStill;
