@@ -512,7 +512,7 @@ class Studio:
             if not self.shares_card:  # 小卡先請 ComfyUI 把快取放掉
                 async with self.http.post(f"{COMFY}/free", json={"unload_models": True, "free_memory": True}):
                     pass
-            if d["mode"] in ("advanced", "basic", "look"):
+            if d["mode"] != "revise":  # 修片時看的是成片的影格
                 await self.look(w, d)
             if d["mode"] != "look" and not w.get("stop"):
                 w["stage"] = {"revise": "正在看片修稿", "review": "正在檢查"}.get(d["mode"], "正在寫稿")
