@@ -227,6 +227,12 @@ class Studio:
 
     async def render(self, job: dict) -> None:
         if not self.shares_card:
+            while self.write["state"] == "running" and not job.get("cancelled"):  # 直接收起會讓寫到一半的稿子變成空白
+                job["stage"] = "等助手寫完"
+                await asyncio.sleep(0.5)
+            if job.get("cancelled"):
+                raise RuntimeError("已取消")
+            job["began"] = time.time()
             job["stage"] = "收起提示詞助手"
             await self.writer_post("/unload")
         client = uuid.uuid4().hex
