@@ -26,6 +26,7 @@ class _CachedFile:
 def load(find, model: dict) -> dict:
     """find：依結尾找到 MAGI-2 節點模組的函式。"""
     import comfy.model_management as mm
+    import psutil
 
     ops, kept, advisor = find(".backend.entropack_ops"), find(".backend.kept_ram"), find(".backend.advisor")
     folder, swap, gib = str(model["model_path"]), model["swap"], 1 << 30
@@ -52,6 +53,10 @@ def load(find, model: dict) -> dict:
     try:
         for job in as_completed([pool.submit(reader._load_slab, k) for k in keys]):
             job.result()
+            if psutil.virtual_memory().available < 6 * gib:  # 再讀下去系統會直接關掉 ComfyUI，其餘的出片時再讀
+                STATE["note"] = "記憶體快滿了，先讀到這裡"
+                pool.shutdown(wait=True, cancel_futures=True)
+                break
             STATE.update(loaded=reader._ram_used, seconds=round(time.time() - began, 1))
             mm.throw_exception_if_processing_interrupted()
         STATE["state"] = "ready"

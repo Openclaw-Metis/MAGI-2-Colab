@@ -106,7 +106,7 @@ textarea::placeholder,input::placeholder{color:#6b7870}
 .screen .frame{border:1px solid #3c4843;color:#9aa8a0;display:grid;place-items:center;text-align:center;aspect-ratio:var(--ratio);width:min(80cqw,calc((100cqh - 28px)*var(--ratio)));padding:16px;font-size:15px}
 .caption{color:#c5cfc8;font-size:13.5px;padding:0 16px 10px;min-height:32px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
 .caption b{color:#fff;font-weight:500}
-.caption .quiet{color:#9fd3b9}
+.caption .quiet{color:#9fd3b9;text-decoration:none}
 .caption .bad{color:#f5a08f}
 .caption .quiet:disabled{color:#7d8a83}
 .caption .why{color:#9aa8a0;margin-left:-10px}

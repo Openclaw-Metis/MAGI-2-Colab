@@ -435,7 +435,7 @@ $("pick-del").onclick = () => remove([...S.picks]);
 function drawAlert() {
   const st = S.server, e = st.engine || {}, gb = (x) => Math.round(x / 1e9), off = st.off_in != null && st.off_in < 600;
   const text = !e.up ? "影片引擎停掉了，正在自動重開。超過三分鐘還沒好，請回筆記本重跑 ④。"
-    : e.state === "loading" ? `正在把模型讀回記憶體，${gb(e.loaded)}／${gb(e.total)} GB。現在也可以按出片，會排在後面。`
+    : e.state === "loading" ? `正在把模型讀進記憶體，${gb(e.loaded)}／${gb(e.total)} GB。現在也可以按出片，會排在後面。`
     : off ? `閒置很久了，再 ${Math.floor(st.off_in / 60)}:${String(Math.floor(st.off_in % 60)).padStart(2, "0")} 就自動關機。作品已經存在${st.saved_to}。` : "";
   $("alert").hidden = !text; $("alert-text").textContent = text; $("alert-stay").hidden = $("alert-all").hidden = !off || !e.up || e.state === "loading"; if (!st.takes.length) $("alert-all").hidden = true;
 }

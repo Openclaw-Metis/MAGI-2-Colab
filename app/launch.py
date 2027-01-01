@@ -129,6 +129,10 @@ def preload(model: str) -> None:
             print(f"\r已讀 {s['loaded'] / 1e9:5.1f} / {s['total'] / 1e9:5.1f} GB｜{s['seconds']:4.0f} 秒｜記憶體還剩 {free_ram():4.1f} GB   ", end="")
             if job in past:
                 break
+    except (OSError, ValueError):
+        if _pid("ComfyUI"):
+            raise
+        return print("\n讀到一半 ComfyUI 停掉了，通常是記憶體不夠。不影響使用，直接執行 ④，第一支片會自己載入。")
     except KeyboardInterrupt:
         ask("8188/api/interrupt", {})
         return print("\n停止了。已經讀好的部分會留給第一支片，接著執行 ④。")
