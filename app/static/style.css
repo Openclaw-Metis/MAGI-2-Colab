@@ -14,6 +14,12 @@ h2 small{font-weight:400;font-size:13px;color:var(--soft);margin-left:10px}
 
 .top{display:flex;align-items:baseline;gap:20px;padding:12px 24px 8px}
 .top h1{font-size:24px;font-weight:900;letter-spacing:.04em}
+.now{position:sticky;top:0;z-index:6;display:flex;align-items:center;gap:8px;padding:0 24px;background:var(--rubber);color:#c5cfc8;font-size:13.5px}
+.now[hidden]{display:none}
+#now-look{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:2px 14px;padding:7px 0;border:0;background:none;color:inherit;text-align:left}
+#now-look b{color:#fff;font-weight:500}
+#now-look progress{flex:0 1 220px;min-width:80px;height:6px;accent-color:var(--roll)}
+#now-back,.now .quiet{color:#9fd3b9}
 .machine{margin:0;font:400 12.5px/1.4 var(--mono);color:var(--soft);font-variant-numeric:tabular-nums}
 
 .bench{flex:1;display:grid;grid-template-columns:minmax(340px,430px) minmax(0,1fr);gap:20px;padding:6px 24px 16px;min-height:0}
@@ -92,7 +98,6 @@ textarea::placeholder,input::placeholder{color:#6b7870}
 .caption b{color:#fff;font-weight:500}
 .caption .quiet{color:#9fd3b9}
 .caption .bad{color:#f5a08f}
-.caption progress{width:160px;height:6px;accent-color:var(--roll)}
 
 .strip{padding:8px 16px 4px}
 .strip-tools{display:flex;align-items:center;gap:6px;height:34px}
@@ -170,6 +175,7 @@ dialog menu{display:flex;justify-content:flex-end;gap:8px;margin:14px 0 0;paddin
 @media (max-width:980px){
   .bench{grid-template-columns:minmax(0,1fr);padding:6px 14px 14px}
   .top{padding:12px 14px 6px;flex-wrap:wrap;gap:4px 16px}
+  .now{padding:0 14px}
   .monitor{min-height:0;height:56vw}
   .lanes{padding-left:40px}
   .shelf{padding:12px 14px}

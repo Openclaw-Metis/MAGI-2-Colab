@@ -14,6 +14,10 @@
   <h1>聲畫台</h1>
   <p id="machine" class="machine" aria-live="off"></p>
 </header>
+<div class="now" id="now" hidden>
+  <button type="button" id="now-look"><b id="now-stage"></b><progress id="now-bar" max="1"></progress><span id="now-left"></span><span id="now-what"></span><span id="now-back">看預覽</span></button>
+  <button type="button" class="quiet" id="now-stop">取消</button>
+</div>
 
 <main class="bench">
   <section class="desk" aria-label="素材與提示詞">
@@ -108,7 +112,7 @@
   <menu><button class="quiet" id="mark-cancel">取消</button><button class="do" id="mark-save">畫上記號</button></menu>
 </dialog>
 
-<input type="file" id="file" hidden>
+<input type="file" id="file" multiple accept="image/*,video/*,audio/*" hidden>
 <div id="toast" role="status"></div>
 <script type="module" src="static/app.js"></script>
 </body>

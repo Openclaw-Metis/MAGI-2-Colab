@@ -286,6 +286,16 @@ async function estimate() {
 }
 
 // ---------- 螢幕 ----------
+function drawNow() {  // 正在出的片永遠看得到，不管畫面上開著什麼
+  const st = S.server, job = st?.job; $("now").hidden = !job; if (!job) return;
+  const part = job.progress || 0, n = st.queue.length;
+  $("now-stage").textContent = job.stage === "顯影" ? `顯影 第 ${job.step}／${job.steps} 步` : job.stage; $("now-bar").value = part;
+  $("now-left").textContent = `${Math.round(part * 100)}%，${job.eta ? `約剩 ${mins(job.eta)}` : `已經 ${mins(st.now - job.began)}`}`;
+  $("now-what").textContent = `${job.enlarge ? "放大 " : ""}${QUALITIES[job.quality]} ${job.still ? "一格" : `${job.seconds} 秒`}${job.variants > 1 ? ` ×${job.variants}` : ""}${n ? `，後面還有 ${n} 支` : ""}`;
+  $("now-back").hidden = !S.take;
+}
+$("now-look").onclick = () => { if (S.take) showTake(null); $("monitor").scrollIntoView({ block: "center", behavior: "smooth" }); };
+$("now-stop").onclick = () => S.server?.job && post(`api/cancel/${S.server.job.id}`).then(() => toast("正在取消")).catch(() => {});
 function drawScreen() {
   const st = S.server, job = st?.job, screen = $("screen"), cap = $("caption"), watching = S.take;
   if (watching) {
@@ -305,7 +315,7 @@ function drawScreen() {
     const film = st.film;
     if (film && screen.dataset.film !== String(film)) { screen.dataset.film = film; screen.replaceChildren(el("img", { src: `api/film?v=${film}`, alt: "顯影中的預覽" })); }
     else if (!film) { delete screen.dataset.film; blank(job.enlarge ? "正在把成片放大，格數也會加倍，聲音不變。" : job.stage === "顯影" ? "第一步顯影中，走完一步就會看到雛形。" : "正在準備。第一支片要先把模型讀進記憶體，會比後面的慢很多。", job.shape); }
-    cap.replaceChildren(el("b", { textContent: job.stage === "顯影" ? `顯影 第 ${job.step}／${job.steps} 步` : job.stage }), el("progress", { max: 1, value: job.progress || 0 }), el("span", { textContent: job.eta ? `約剩 ${mins(job.eta)}` : `已經 ${mins(st.now - job.began)}` }), el("span", { className: "spacer" }), el("button", { className: "quiet", textContent: "取消", onclick: () => post(`api/cancel/${job.id}`).catch(() => {}) }));
+    cap.replaceChildren();
     return;
   }
   delete screen.dataset.film;
@@ -326,7 +336,7 @@ async function filmstrip(take) {  // 把成片的影格鋪回畫面軌，像真�
   const w = 48 * (take.width / take.height), n = Math.min(24, Math.ceil(1120 / w));
   for (let i = 0; i < n && S.take?.id === take.id; i++) { v.currentTime = ((i + 0.5) / n) * (v.duration || 1); await new Promise((r) => { v.onseeked = r; setTimeout(r, 1500); }); g.drawImage(v, (i * 1120) / n, 0, 1120 / n + 1, 48); }
 }
-function showTake(t) { S.take = t; S.marks = []; S.frames = null; S.time = 0; takeChanged(); drawScreen(); drawShelf(); }
+function showTake(t) { S.take = t; S.marks = []; S.frames = null; S.time = 0; takeChanged(); drawNow(); drawScreen(); drawShelf(); }
 function takeChanged() { const film = S.take && !S.take.still; $("mark").hidden = !film; $("revise").hidden = !(film && S.marks.length); drawLanes(film ? parse(S.take.prompt) : undefined); }
 function restore(t) {
   S.slots = { first: t.assets.first || null, last: t.assets.last || null, sound: t.assets.sound || null }; S.refs = t.refs.map((r) => ({ ...r })); S.shape = t.shape;
@@ -353,7 +363,7 @@ let known = null;
 async function tick() {
   try {
     const st = await (await fetch("api/state")).json(), m = st.machine, l = st.load, fresh = known && st.takes.filter((t) => !known.has(t.id));
-    S.server = st; known = new Set(st.takes.map((t) => t.id));
+    S.server = st; drawNow(); known = new Set(st.takes.map((t) => t.id));
     $("machine").textContent = l.vram == null ? m.gpu : `${m.gpu}　顯存 ${l.vram}/${m.vram_gb}G　記憶體 ${l.ram}/${m.ram_gb}G　硬碟剩 ${l.disk_free}G　作品存在${st.saved_to}`;
     if (fresh?.length && !S.take) showTake(fresh.at(-1)); else { drawScreen(); drawShelf(); }
     if (fresh?.length) estimate();
