@@ -1,7 +1,9 @@
 """實測腳本：聲畫台啟動後，在同一台機器依序出片，把時間和記憶體記到 results.jsonl。中斷後重跑會跳過做完的。
+結果依機器、模型和聲畫台版本分資料夾放，換了其中一項就重新量，不會和之前的混在一起。
 用法：python bench.py 資料夾 [--polite] cold warm first firstlast …
 第一個要先跑 cold，其他測試的圖片和聲音取自它。--polite 會等沒人使用滿五分鐘才出片，中途有人排隊就讓出。"""
 import json
+import re
 import subprocess
 import sys
 import time
@@ -11,8 +13,6 @@ from pathlib import Path
 import psutil
 
 API = "http://127.0.0.1:8190/"
-WORK = Path(sys.argv[1])
-LOG = WORK / "results.jsonl"
 POLITE = "--polite" in sys.argv
 PROMPTS = json.loads((Path(__file__).parent / "bench_prompts.json").read_text(encoding="utf-8"))
 uploaded: dict[str, str] = {}
@@ -22,6 +22,11 @@ def call(path, data=None, raw=None):
     body = raw if raw is not None else json.dumps(data).encode() if data is not None else None
     request = urllib.request.Request(API + path, data=body, headers={"Content-Type": "application/json"} if data is not None else {})
     return json.load(urllib.request.urlopen(request, timeout=600))
+
+
+MACHINE = {k: call("api/state")["machine"][k] for k in ("gpu", "ram_gb", "compute", "model", "version")}
+WORK = Path(sys.argv[1]) / re.sub(r"[^\w.]+", "-", "_".join(str(v) for v in MACHINE.values()))
+LOG = WORK / "results.jsonl"
 
 
 def ffmpeg(*args):
@@ -66,6 +71,14 @@ def order(prompt: str, **more) -> dict:
     return {"prompt": PROMPTS[prompt], "shape": "wide", "quality": "draft", "seconds": 5, "fps": 12.5, "steps": 8, "seed": 42, "refs": [], **more}
 
 
+def settings(job: dict) -> dict:
+    """素材編號每次上傳都不一樣，換回檔名才能和之前的結果比。"""
+    text = json.dumps(job, ensure_ascii=False)
+    for name, aid in uploaded.items():
+        text = text.replace(aid, name)
+    return json.loads(text)
+
+
 TESTS = {
     "cold": lambda: order("noodles"),
     "warm": lambda: order("noodles", seed=43),
@@ -89,9 +102,10 @@ TESTS = {
 }
 
 WORK.mkdir(parents=True, exist_ok=True)
-done = {row["name"] for row in map(json.loads, LOG.read_text().splitlines()) if not row["error"]} if LOG.exists() else set()
+done = [(row["name"], row["settings"]) for row in map(json.loads, LOG.read_text(encoding="utf-8").splitlines()) if not row["error"]] if LOG.exists() else []
 for name in [a for a in sys.argv[2:] if not a.startswith("--")]:
-    if name in done:
+    wanted = settings(TESTS[name]())
+    if (name, wanted) in done:
         continue
     if POLITE:
         wait_for_quiet()
@@ -118,7 +132,7 @@ for name in [a for a in sys.argv[2:] if not a.startswith("--")]:
         target = WORK / f"{name}{'' if i == 0 else f'_{i + 1}'}{Path(take['file']).suffix}"
         target.write_bytes(urllib.request.urlopen(API + "take/" + take["file"]).read())
     row = {"name": name, "seconds": round(time.time() - began, 1), "vram_gb": peak[0], "ram_gb": peak[1], "read_gb": round((psutil.disk_io_counters().read_bytes - read0) / 1e9, 1),
-           "error": None if new else (state["errors"] or [{}])[0].get("text", "沒有產出"), "compute": state["machine"]["compute"], "keep": state["machine"]["keep"], "stages": stages}
-    with LOG.open("a") as f:
+           "error": None if new else (state["errors"] or [{}])[0].get("text", "沒有產出"), "machine": MACHINE, "keep": state["machine"]["keep"], "settings": wanted, "stages": stages}
+    with LOG.open("a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
     print(json.dumps(row, ensure_ascii=False), flush=True)
