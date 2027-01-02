@@ -317,16 +317,16 @@ class StudioOpenClip:
 
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {"path": ("STRING", {"default": ""}), "prompt": ("STRING", {"default": "", "multiline": True})}}
+        return {"required": {"path": ("STRING", {"default": ""}), "prompt": ("STRING", {"default": "", "multiline": True}), "room_gb": ("FLOAT", {"default": 30.0, "min": 0.0, "max": 1000.0})}}
 
-    def apply(self, path, prompt):
+    def apply(self, path, prompt, room_gb):
         from pathlib import Path
 
         import psutil
         import torch
 
         d = torch.load(path, map_location="cpu", weights_only=True)
-        if psutil.virtual_memory().available < 30 * 2**30:  # 放大模型和它的中間結果要約 20 GB，先讓影片模型讓位
+        if psutil.virtual_memory().available < room_gb * 2**30:  # 放大模型和它的中間結果放不下時，先讓影片模型讓位
             _backend("kept_ram").drop()
             spare_ram()
         video = d["video"].float()

@@ -61,7 +61,7 @@ function lint(p, text) {
   }
   const own = assets.get(S.slots.sound)?.duration, top = +$("seconds").max;
   if (own && own > length + 0.35) add(`自備聲音有 ${own.toFixed(1)} 秒，成片只有 ${length} 秒，後面會被切掉。`, own <= top && (() => { $("seconds").value = Math.ceil(own * 2) / 2; lengthChanged(); }), "配合聲音長度");
-  const tags = new Set([...text.matchAll(/@(圖片|影片|聲音)\s?(\d+)/g)].map((m) => `@${m[1]}${m[2]}`)), have = refTags().map((r) => r.tag);
+  const tags = new Set([...text.matchAll(/@(圖片|影片|聲音)\s?(\d+)/g)].map((m) => `@${m[1]}${m[2]}`)), have = S.refs.map((r) => r.tag);
   for (const t of tags) if (!have.includes(t)) add(`提示詞寫了 ${t}，但素材裡沒有。`);
   if (text.trim()) for (const t of have) if (!tags.has(t)) add(`${t} 沒有寫進提示詞，模型不會知道怎麼用它。`);
   return out;
@@ -151,17 +151,28 @@ $("add-sound").onclick = () => {
 };
 
 // ---------- 素材 ----------
-const refTags = () => { const n = {}; return S.refs.map((r) => { const kind = assets.get(r.id)?.kind || r.kind || "image"; n[kind] = (n[kind] || 0) + 1; return { ...r, kind, tag: `@${TAG_NAME[kind]}${n[kind]}` }; }); };
+// 標記跟著素材走，拿掉一個，其他的不重新編號，不然提示詞裡的 @圖片2 會變成別張圖。新的補最小的空號
+function newRef(a, role, note = "", refs = S.refs) {
+  let n = 1; while (refs.some((r) => r.tag === `@${TAG_NAME[a.kind]}${n}`)) n++;
+  return { id: a.id, kind: a.kind, tag: `@${TAG_NAME[a.kind]}${n}`, role, note };
+}
+function withTags(refs) {  // 舊草稿沒有存標記，照當時的排法依序補上
+  const n = {};
+  return refs.map((r) => { const kind = r.kind || assets.get(r.id)?.kind || Object.keys(TAG_NAME).find((k) => r.tag?.includes(TAG_NAME[k])) || "image"; n[kind] = (n[kind] || 0) + 1; return { ...r, kind, tag: r.tag || `@${TAG_NAME[kind]}${n[kind]}` }; });
+}
+const partOf = (r) => (r.use && r.use < assets.get(r.id)?.duration ? r.use : null);  // 只用前幾秒時是幾秒，用全長是 null
+const seenOf = (a, part) => (part ? a.seen_parts?.[part] : a.seen);  // 助手看到的內容，不同長度分開記
+const noteSeen = (a, part, text) => { if (part) (a.seen_parts ||= {})[part] = text; else a.seen = text; };
 const USES = { first: { name: "首圖", kinds: ["image"], tip: "影片從這張圖開始" }, last: { name: "尾圖", kinds: ["image"], tip: "影片停在這張圖。實驗功能，建議多試幾個種子" }, sound: { name: "自備聲音", kinds: ["audio"], tip: "保留這段聲音，畫面配合它" }, ref: { name: "參考", kinds: ["image", "video", "audio"], tip: "人物、場景、動作或音色，提示詞裡用 @ 標記叫它" } };
 const kindOf = (f) => f.type.split("/")[0];
 const isUsed = (a, use) => (use === "ref" ? S.refs.some((r) => r.id === a.id) : S.slots[use] === a.id);
 
 // 素材只有一個入口：全部先進素材盒，再從素材盒選用途。同一個素材可以有好幾個用途
 function use(a, as) {
-  const gap = as === "ref" ? S.refs.findIndex((r) => !assets.has(r.id) && r.kind === a.kind) : -1;
-  if (gap >= 0) { Object.assign(S.refs[gap], { id: a.id, use: null }); toast(`補上 ${refTags()[gap].tag} 了`); }  // 補在原來的位置，提示詞裡的標記才不會亂掉
+  const gap = as === "ref" && !isUsed(a, as) && S.refs.find((r) => !assets.has(r.id) && r.kind === a.kind);
+  if (gap) { Object.assign(gap, { id: a.id, use: null }); toast(`補上 ${gap.tag} 了`); }  // 補在原來的位置，提示詞裡的標記才不會亂掉
   else if (as !== "ref") { if (as === "first") S.after = null; const swap = S.slots[as] && S.slots[as] !== a.id; S.slots[as] = a.id; toast(swap ? `${USES[as].name}換成這個了` : `當${USES[as].name}了`); }
-  else if (!isUsed(a, as)) { S.refs.push({ id: a.id, role: ROLES[a.kind][0], note: "" }); toast(`當參考了，提示詞裡寫 ${refTags().at(-1).tag}`); }
+  else if (!isUsed(a, as)) { const r = newRef(a, ROLES[a.kind][0]); S.refs.push(r); toast(new RegExp(`${r.tag}(?!\\d)`).test($("prompt").value) ? `當參考了，提示詞裡的 ${r.tag} 現在指這個` : `當參考了，提示詞裡寫 ${r.tag}`); }
   else toast("它已經是參考了");
   drawTray();
 }
@@ -189,7 +200,7 @@ addEventListener("paste", (e) => { if (e.clipboardData.files.length) { e.prevent
 const PLAY = '<svg viewBox="0 0 52 40"><path d="M21 13l13 7-13 7z" fill="#fff"/></svg>';
 const picture = (a) => el("span", { className: "pic", title: a.name || "", style: a.kind === "image" ? `background-image:url(media/${a.file})` : "", innerHTML: a.peaks ? wave(a.peaks, "#f0bf2d") : a.kind === "video" ? PLAY : "" });
 function drawBox() {
-  const list = [...assets.values()].sort((a, b) => b.created - a.created), tags = refTags();
+  const list = [...assets.values()].sort((a, b) => b.created - a.created), tags = S.refs;
   $("box-empty").hidden = list.length > 0;
   $("box-items").replaceChildren(...list.map((a) => {
     const pic = picture(a), tag = tags.find((r) => r.id === a.id)?.tag; if (tag) pic.append(el("em", { textContent: tag }));
@@ -208,20 +219,20 @@ async function discard(a) {
   assets.delete(a.id); drawTray(); undoable("刪掉了，檔案也會一起刪", [a.id], () => { assets.set(a.id, a); drawTray(); });
 }
 
-function seenBox(a, label) {  // 助手看到、聽到的內容。使用者改過的版本才是寫稿時用的
-  const t = el("textarea", { className: "seen", value: a.seen, rows: 3, ariaLabel: `助手看到的${label}` });
-  t.onchange = () => { a.seen = t.value; post(`api/asset/${a.id}`, { seen: t.value }).catch(() => {}); };
+function seenBox(a, label, part = null) {  // 助手看到、聽到的內容。使用者改過的版本才是寫稿時用的
+  const t = el("textarea", { className: "seen", value: seenOf(a, part), rows: 3, ariaLabel: `助手看到的${label}` });
+  t.onchange = () => { noteSeen(a, part, t.value); post(`api/asset/${a.id}`, { seen: t.value, use: part }).catch(() => {}); };
   return t;
 }
-function refMore(a, i) {  // 參考影片很佔記憶體，可以只用前幾秒；它的聲音預設不給模型聽
+function refMore(a, r, changed) {  // 參考影片很佔記憶體，可以只用前幾秒；它的聲音預設不給模型聽
   if (a.kind === "image") return [];
-  const r = S.refs[i], top = Math.floor(a.duration * 2) / 2, n = el("input", { type: "number", min: 2, max: top, step: 0.5, value: r.use || top });
-  n.onchange = () => { const v = clamp(+n.value || top, 2, Math.max(2, top)); n.value = v; r.use = v < top ? v : null; saveDraft(); estimate(); };
+  const top = Math.floor(a.duration * 2) / 2, n = el("input", { type: "number", min: 2, max: top, step: 0.5, value: r.use || top });
+  n.onchange = () => { const v = clamp(Math.round((+n.value || top) * 2) / 2, 2, Math.max(2, top)); n.value = v; r.use = v < top ? v : null; changed(); saveDraft(); estimate(); };
   const box = [...(top > 2 ? [el("label", {}, "用前", n, `秒，全長 ${a.duration.toFixed(1)} 秒`)] : [])];
   if (a.has_audio && a.kind === "video") { const c = el("input", { type: "checkbox", checked: !!r.sound }); c.onchange = () => { r.sound = c.checked; saveDraft(); estimate(); }; box.push(el("label", { title: "打開後，模型也會參考這段影片裡的聲音" }, c, "也參考它的聲音")); }
   return box.length ? [el("div", { className: "more" }, ...box)] : [];
 }
-const inUse = () => [...Object.values(S.slots), ...S.refs.map((r) => r.id)].map((id) => assets.get(id)).filter(Boolean);
+function offerLook() { $("look").hidden = ![...Object.values(S.slots).map((id) => [id, null]), ...S.refs.map((r) => [r.id, partOf(r)])].some(([id, part]) => assets.has(id) && !seenOf(assets.get(id), part)); }
 
 function drawTray() {  // 格子只顯示這支片用了什麼，要換東西都從素材盒
   document.querySelectorAll(".slot[data-slot]").forEach((b) => {
@@ -230,60 +241,72 @@ function drawTray() {  // 格子只顯示這支片用了什麼，要換東西都
     if (a) { if (a.peaks) b.insertAdjacentHTML("afterbegin", wave(a.peaks, "#f0bf2d")); b.append(el("button", { type: "button", className: "drop-x", textContent: "×", title: "拿掉，素材還在素材盒", ariaLabel: `拿掉${USES[as].name}`, onclick: () => unuse(a.id, as) })); }
   });
   $("ref-slot").classList.toggle("has", S.refs.length > 0); $("ref-empty").hidden = S.refs.length > 0;
-  $("refs").replaceChildren(...refTags().map((r, i) => {
+  $("refs").replaceChildren(...S.refs.map((r) => {
     const a = assets.get(r.id), lost = !a; if (lost) return el("li", {}, picture({ id: r.id }), el("b", { className: "tag", textContent: r.tag }), el("span", { className: "lost", style: "grid-column:3/5", textContent: `${r.name || "素材"} 已經刪掉了，選一個${TAG_NAME[r.kind]}當參考就會補在這裡` }), el("button", { className: "x", type: "button", textContent: "×", ariaLabel: `拿掉 ${r.tag}`, onclick: () => unuse(r.id, "ref") }));
     const role = el("select", { ariaLabel: `${r.tag} 的用途` }, ...ROLES[r.kind].map((x) => el("option", { textContent: x, selected: x === r.role })));
-    role.onchange = () => { S.refs[i].role = role.value; saveDraft(); };
-    const note = el("input", { value: r.note || "", placeholder: "例：只要她的臉和外套", ariaLabel: `${r.tag} 的說明` }); note.oninput = () => { S.refs[i].note = note.value; saveDraft(); };
+    role.onchange = () => { r.role = role.value; saveDraft(); };
+    const note = el("input", { value: r.note || "", placeholder: "例：只要她的臉和外套", ariaLabel: `${r.tag} 的說明` }); note.oninput = () => { r.note = note.value; saveDraft(); };
+    const seen = el("div", { className: "seen-by" }), showSeen = () => { seen.replaceChildren(...(seenOf(a, partOf(r)) ? [seenBox(a, r.tag, partOf(r))] : [])); offerLook(); }; showSeen();
     return el("li", {}, picture(a), el("button", { className: "tag", type: "button", textContent: r.tag, title: "插入提示詞", onclick: () => { const t = $("prompt"); t.setRangeText(r.tag, t.selectionStart, t.selectionEnd, "end"); t.focus(); promptChanged(); } }), role, note,
-      el("button", { className: "x", type: "button", textContent: "×", title: "拿掉，素材還在素材盒", ariaLabel: `拿掉 ${r.tag}`, onclick: () => unuse(r.id, "ref") }), ...refMore(a, i), ...(a.seen ? [seenBox(a, r.tag)] : []));
+      el("button", { className: "x", type: "button", textContent: "×", title: "拿掉，素材還在素材盒", ariaLabel: `拿掉 ${r.tag}`, onclick: () => unuse(r.id, "ref") }), ...refMore(a, r, showSeen), seen);
   }));
   $("slot-notes").replaceChildren(...["first", "last", "sound"].map((as) => [assets.get(S.slots[as]), USES[as].name]).filter(([a]) => a?.seen).map(([a, n]) => el("label", {}, `助手${a.kind === "audio" ? "聽" : "看"}到的${n}，可以改`, seenBox(a, n))));
-  $("look").hidden = !inUse().some((a) => !a.seen);
-  endsRef();
+  offerLook();
   const past = S.server?.takes.find((t) => t.id === S.after); $("after").hidden = !S.after; $("after-text").textContent = `接在${past ? ` ${clockOf(past)} 那支` : "上一支"}後面拍，從它的最後一格開始`;
   $("idea").placeholder = S.after ? "接下來發生什麼？例：女孩喝了一口湯，抬頭笑著說「好喝」。" : IDEA;
   drawBox(); promptChanged(); estimate();
 }
-function endsRef() {  // 只在長片出現，短片用不到
-  const ends = ["first", "last"].map((k) => assets.get(S.slots[k])).filter((a) => a && !isUsed(a, "ref"));
-  $("ends-ref").hidden = !ends.length || seconds() < 8; $("ends-ref").title = "長片或大動作時，人物在中段比較不會走樣。會多用一點記憶體";
+function withEnds() {  // 首尾圖加進參考後的樣子，還沒有真的加
+  let refs = S.refs;
+  for (const k of ["first", "last"]) { const a = assets.get(S.slots[k]); if (a && !refs.some((r) => r.id === a.id)) refs = [...refs, newRef(a, "人物外觀", `和${USES[k].name}是同一個人`, refs)]; }
+  return refs;
 }
-$("ends-ref").onclick = () => {
-  for (const k of ["first", "last"]) { const a = assets.get(S.slots[k]); if (a && !isUsed(a, "ref")) S.refs.push({ id: a.id, role: "人物外觀", note: `和${USES[k].name}是同一個人` }); }
-  drawTray(); toast(`加進參考了。提示詞裡寫 ${refTags().filter((r) => r.note?.startsWith("和")).map((r) => r.tag).join("、")} 是同一個人，助手也會照寫`, 6000);
-};
+async function endsRef(mine) {  // 長片只放首圖時，15 秒試片實測兩支都在第三格跳成別的畫面，同一張圖也當參考後兩支都接得住
+  const box = $("ends-ref"), refs = withEnds(), due = refs !== S.refs && seconds() >= 8 && !S.no, lack = (k) => assets.has(S.slots[k]) && !isUsed(assets.get(S.slots[k]), "ref"); if (!due) { box.hidden = true; return; }
+  const to = await costOf({ ...order(false), refs }).catch(() => null); if (mine !== asking) return;
+  const what = lack("first") && lack("last") ? "首尾圖" : lack("first") ? "首圖" : "尾圖", fix = to?.no?.options[0];
+  const add = (label, set) => el("button", { type: "button", textContent: label, title: "會多用一點記憶體，每步慢約一成", onclick: () => {
+    const had = S.refs.length; S.refs = withEnds(); if (set) change(set); else drawTray();
+    toast(`加進參考了。提示詞裡寫 ${S.refs.slice(had).map((r) => r.tag).join("、")} 是同一個人，助手也會照寫`, 6000);
+  } });
+  box.hidden = !to || !!(to.no && !fix);  // 怎麼改都放不下就不提
+  box.replaceChildren(S.slots.first && !S.slots.last ? "長片只放首圖，有時一開頭就跳成別的畫面。" : "長片的人物在中段比較容易走樣。", add(`${what}也當人物參考${to?.no ? `，${fix?.label}` : ""}`, to?.no ? fix?.set : null));
+}
 const IDEA = $("idea").placeholder, clockOf = (t) => new Date(t.created * 1000).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
 $("after-off").onclick = () => { S.after = null; drawTray(); };
 
 // ---------- 提示詞助手 ----------
-const payload = () => ({ prompt: $("prompt").value, idea: $("idea").value, language: S.language, shape: S.shape, seconds: seconds(), first: S.slots.first, last: S.slots.last, sound: S.slots.sound, refs: refTags(), after: S.after });
+const payload = () => ({ prompt: $("prompt").value, idea: $("idea").value, language: S.language, shape: S.shape, seconds: seconds(), first: S.slots.first, last: S.slots.last, sound: S.slots.sound, refs: S.refs, after: S.after });
 async function post(url, body) { const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) }); if (!r.ok) { toast(await r.text(), 6000); throw new Error(url); } return r.json(); }
-async function ask(mode, extra = {}) {
+async function ask(mode, { from, ...extra } = {}) {  // from：這次是在修哪一支片
   if (S.pending) { await post("api/write/stop"); return; }
   const before = extra.prompt ?? $("prompt").value, { id } = await post("api/write", { ...payload(), ...extra, mode });
   S.pending = id; $("write").textContent = "停止"; $("review").disabled = $("revise").disabled = true;
-  const box = $("prompt"), empty = !$("prompt").value.trim(), live = !["review", "look"].includes(mode) && empty; let stage = "";
+  const box = $("prompt"), empty = !$("prompt").value.trim(), live = !["review", "look", "revise"].includes(mode) && empty; let stage = "", told = 0;
   box.classList.add("writing"); box.readOnly = true; toast(S.server?.takes ? "助手在寫了，第一次要先載入模型" : "助手在寫了", 5000);
   let w;
   try {
     for (;;) { await new Promise((r) => setTimeout(r, 500)); w = await (await fetch("api/write")).json(); if (live) box.value = w.text.split(w.divider)[0];
       if (w.stage && w.stage !== stage) { stage = w.stage; toast(`助手${stage}`, 20000); }
-      const fresh = Object.entries(w.seen || {}).filter(([k, v]) => assets.get(k) && assets.get(k).seen !== v && !assets.get(k).told);
-      if (fresh.length) { for (const [k, v] of fresh) Object.assign(assets.get(k), { seen: v, told: true }); const p = box.value; drawTray(); box.value = p; } if (w.id !== id || w.state !== "running") break; }
+      const fresh = (w.seen || []).slice(told); told += fresh.length;
+      if (fresh.length) { for (const s of fresh) if (assets.has(s.id)) noteSeen(assets.get(s.id), s.use, s.text); const p = box.value; drawTray(); box.value = p; } if (w.id !== id || w.state !== "running") break; }
   } finally { S.pending = null; $("write").textContent = "寫成提示詞"; $("review").disabled = $("revise").disabled = false; box.classList.remove("writing"); box.readOnly = false; }
   if (w.state === "error") { if (live) setPrompt(""); return toast(`助手沒有寫完：${w.error}`, 8000); }
   if (mode === "look") return toast("看完了，內容寫在素材下面，可以改");
   const [text, remark = ""] = w.text.split(w.divider).map((x) => x.trim());
   if (mode === "review") { S.review = text.split("\n").filter(Boolean).map((x) => x.split("｜").join("：")); return promptChanged(); }
+  const notes = [...(w.dropped || []).map((q) => `新寫的這版沒有「${q}」這一句，要的話自己補回去。`), ...(remark && remark !== "無" ? remark.split("\n") : [])];
   S.review = null;
-  if (live) { setPrompt(text); if (remark && remark !== "無") { S.review = remark.split("\n"); promptChanged(); } return; }
-  compare(before, text, remark);
+  if (live) { if (notes.length) S.review = notes; return setPrompt(text); }
+  compare(before, text, notes, from);
 }
 $("write").onclick = () => { if (!S.pending && !$("idea").value.trim()) { $("idea").focus(); return toast("先寫一句想法"); } ask(S.mode).catch(() => {}); };
 $("look").onclick = () => ask("look").catch(() => {});
 $("review").onclick = () => { if (!$("prompt").value.trim()) return toast("提示詞還是空的"); ask("review").catch(() => {}); };
-$("revise").onclick = () => ask("revise", { take: S.take.id, marks: S.marks, prompt: S.take.prompt }).catch(() => {});
+$("revise").onclick = () => {  // 提示詞是照那支片的長度、形狀和素材寫的，不能用表單上現在的設定
+  const t = S.take, { first, last, sound } = t.assets;
+  ask("revise", { take: t.id, marks: S.marks, prompt: t.prompt, seconds: t.seconds, shape: t.shape, first, last, sound, refs: t.refs, after: t.after || null, from: t }).catch(() => {});
+};
 
 function diff(a, b) {  // 以行為單位的最長共同子序列
   const n = a.length, m = b.length, L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
@@ -292,11 +315,15 @@ function diff(a, b) {  // 以行為單位的最長共同子序列
   while (i < n && j < m) if (a[i] === b[j]) { keepA.add(i++); keepB.add(j++); } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++;
   return [keepA, keepB];
 }
-function compare(before, after, remark) {
+function compare(before, after, notes, from) {
   const a = before.split("\n"), b = after.split("\n"), [ka, kb] = diff(a, b), fill = (box, lines, keep, cls) => box.replaceChildren(...lines.map((l, i) => el("div", { textContent: l, className: keep.has(i) || !l.trim() ? "" : cls })));
   fill($("old"), a, ka, "del"); fill($("new"), b, kb, "ins");
-  $("compare-title").textContent = "助手寫好了，要換嗎？"; $("remark").textContent = remark && remark !== "無" ? `助手的備註：${remark}` : "";
-  $("accept").onclick = () => { setPrompt(after); $("compare").close(); }; $("reject").onclick = () => $("compare").close();
+  $("compare-title").textContent = "助手寫好了，要換嗎？"; $("remark").textContent = notes.length ? `助手的備註：${notes.join("\n")}` : "";
+  $("accept").onclick = () => {
+    $("compare").close(); if (!from) return setPrompt(after);
+    const lost = adopt(from); $("prompt").value = after; lengthChanged(); drawTray();
+    toast(`長度、形狀和素材也換回那支片的了${lost.length ? `，但 ${lost.join("、")} 已經刪掉，要重新放` : ""}`, lost.length ? 8000 : 4000);
+  }; $("reject").onclick = () => $("compare").close();
   $("compare").showModal();
 }
 
@@ -318,7 +345,7 @@ async function estimate() {
     S.no = no; S.noStill = no_still; stillCost(s, still); const n = +$("variants").value;
     $("eta").textContent = s && !no ? `約 ${about(s)}${n > 1 ? `，平均一版 ${about(s / n)}` : ""}` : "";
   } catch { $("eta").textContent = ""; }
-  allow(); await bigger(mine);
+  allow(); await Promise.all([endsRef(mine), bigger(mine)]);
 }
 async function bigger(mine) {  // 試片裡人物的臉只有二十幾個像素，長片一動就糊。實測放大一級最有效，跑得動才提
   const b = $("bigger"), due = (S.slots.first || S.slots.last) && seconds() >= 8 && $("quality").value === "draft"; if (!due) { b.hidden = true; return; }
@@ -382,7 +409,7 @@ function chain(t) { const all = S.server?.takes || [], out = [t]; for (let p = t
 async function goOn(t) {
   const { first, voice } = await post(`api/take/${t.id}/continue`); for (const a of [first, voice]) if (a) assets.set(a.id, a);
   restore(t, true); S.slots = { first: first.id, last: null, sound: null }; S.after = t.id;
-  if (voice) S.refs.push({ id: voice.id, role: "音色", note: "說話的聲音和上一支一樣" });
+  if (voice) S.refs.push(newRef(voice, "音色", "說話的聲音和上一支一樣"));
   $("seed").value = ""; $("idea").value = ""; $("prompt").value = ""; drawTray(); $("idea").focus();
   toast(`從最後一格接著拍${voice ? "，上一支的說話聲也放進參考了" : t.assets.sound ? "。上一支用的是自備聲音，要繼續就再放一段" : ""}`, 6000);
 }
@@ -392,7 +419,7 @@ async function remove(ids) {
   undoable(`刪了 ${gone.length} 支，檔案也會一起刪`, gone, tick);
 }
 function enlargeBy(t) {  // 不能放大時也留著按鈕並寫明原因，不然使用者找不到這個功能
-  const why = t.enlarged ? "這支已經放大過" : t.fps !== 12.5 ? "每秒 12.5 格的片才能放大" : !t.clip ? "這支是舊版出的，沒有留下放大用的資料" : "";
+  const why = t.no_enlarge;
   const b = el("button", { className: "quiet", textContent: `放大到 ${BIG[t.shape][t.quality]}`, disabled: !!why, title: "MAGI-2 自家的放大模型，格數也會加倍，聲音不變。實驗功能" });
   b.onclick = () => post(`api/take/${t.id}/enlarge`).then(() => { showTake(null); toast("排進去放大了"); tick(); }).catch(() => {});
   return why ? [b, el("span", { className: "why", textContent: why })] : [b];
@@ -411,11 +438,16 @@ async function filmstrip(take) {  // 把成片的影格鋪回畫面軌，像真�
 }
 function showTake(t) { S.take = t; S.marks = []; S.frames = null; S.time = 0; takeChanged(); drawNow(); drawScreen(); drawShelf(); }
 function takeChanged() { const film = S.take && !S.take.still; $("mark").hidden = !film; $("revise").hidden = !(film && S.marks.length); drawLanes(film ? parse(S.take.prompt) : undefined); }
-function restore(t, quiet) {
+function adopt(t) {  // 提示詞是照著這幾項寫的：素材和標記、形狀、長度。回傳已經刪掉的素材
   const lost = [], known = t.names || {}, have = (id, as) => (!id || assets.has(id) ? id || null : (lost.push(`${as}${known[id]?.name ? `「${known[id].name}」` : ""}`), null));
-  S.slots = { first: have(t.assets.first, "首圖"), last: have(t.assets.last, "尾圖"), sound: have(t.assets.sound, "自備聲音") }; S.refs = t.refs.map((r) => ({ ...r, ...known[r.id] })); S.after = S.slots.first && t.after || null;
-  for (const r of refTags()) if (!assets.has(r.id)) lost.push(`${r.tag}${r.name ? `「${r.name}」` : ""}`); S.shape = t.shape;
-  choose("shape", t.shape); sizes(); $("quality").value = t.quality; $("seconds").value = t.seconds; $("fps").value = t.fps; $("steps").value = t.steps; $("seed").value = t.seed; $("prompt").value = t.prompt; showTake(null); lengthChanged(); drawTray();
+  S.slots = { first: have(t.assets.first, "首圖"), last: have(t.assets.last, "尾圖"), sound: have(t.assets.sound, "自備聲音") }; S.refs = withTags(t.refs.map((r) => ({ ...r, ...known[r.id] }))); S.after = S.slots.first && t.after || null;
+  for (const r of S.refs) if (!assets.has(r.id)) lost.push(`${r.tag}${r.name ? `「${r.name}」` : ""}`);
+  S.shape = t.shape; choose("shape", t.shape); sizes(); $("seconds").value = t.seconds;
+  return lost;
+}
+function restore(t, quiet) {
+  const lost = adopt(t);
+  $("quality").value = t.quality; $("fps").value = t.fps; $("steps").value = t.steps; $("seed").value = t.seed; $("prompt").value = t.prompt; showTake(null); lengthChanged(); drawTray();
   if (!quiet) toast(lost.length ? `設定和種子放回來了，但 ${lost.join("、")} 已經刪掉，要重新放` : "設定和種子都放回來了", lost.length ? 8000 : 2600);
 }
 $("play").onclick = () => { const v = $("screen").querySelector("video"); if (!v) return toast("先選一支作品"); v.paused ? v.play() : v.pause(); };
@@ -471,7 +503,7 @@ async function tick() {
 function choose(id, v) { $(id).querySelectorAll("button").forEach((b) => (b.ariaChecked = String(b.dataset.v === v))); }
 for (const [id, key] of [["shape", "shape"], ["mode", "mode"], ["language", "language"]]) $(id).onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S[key] = b.dataset.v; choose(id, b.dataset.v); if (key === "shape") { sizes(); drawScreen(); estimate(); } saveDraft(); };
 function sizes() { const q = $("quality").value || "draft"; $("quality").replaceChildren(...Object.entries(QUALITIES).map(([k, n]) => el("option", { value: k, textContent: `${n} ${DIMS[S.shape][k]}` }))); $("quality").value = q; }
-function lengthChanged() { $("seconds-out").textContent = `${seconds()} 秒`; endsRef(); if (!S.take) promptChanged(); estimate(); }
+function lengthChanged() { $("seconds-out").textContent = `${seconds()} 秒`; if (!S.take) promptChanged(); estimate(); }
 $("seconds").oninput = lengthChanged; for (const id of ["quality", "fps", "steps", "variants"]) $(id).onchange = () => { estimate(); saveDraft(); };
 $("prompt").oninput = () => { S.review = null; if (S.take) showTake(null); promptChanged(); }; $("idea").oninput = saveDraft;
 let toastTimer; function toast(text, ms = 2600, label, act) { const t = $("toast"); t.replaceChildren(text, ...(label ? [el("button", { type: "button", textContent: label, onclick: () => { t.classList.remove("show"); act().catch(() => {}); } })] : [])); t.classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), ms); }
@@ -481,5 +513,5 @@ sizes();
 try { const d = JSON.parse(localStorage.draft); Object.assign(S, { slots: d.slots, refs: d.refs, after: d.after || null, shape: d.shape, mode: d.mode, language: d.language }); ["shape", "mode", "language"].forEach((k) => choose(k, S[k])); sizes(); for (const [k, v] of Object.entries(d.form)) $(k).value = v; $("prompt").value = d.prompt; $("idea").value = d.idea; wanted = +d.form.seconds; } catch { /* 第一次開，沒有草稿 */ }
 try { for (const a of await (await fetch("api/assets")).json()) assets.set(a.id, a); } catch { /* 連不上時 tick 會說明 */ }
 for (const k of Object.keys(S.slots)) if (!assets.has(S.slots[k])) S.slots[k] = null;  // 換了機器，舊素材就不在了
-S.refs = S.refs.filter((r) => assets.has(r.id));
+S.refs = withTags(S.refs).filter((r) => assets.has(r.id));
 lengthChanged(); drawTray(); tick(); setInterval(tick, 1500); addEventListener("resize", moveHead);
