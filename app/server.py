@@ -810,16 +810,10 @@ class Studio:
         out = {"no": self.refusal(job), "no_still": no_still}
         if out["no"] and no_still:
             return web.json_response(out)
-        if (seconds := machine.guess_seconds(self.machine, self.sized(job))) is not None:
-            return web.json_response({**out, "seconds": seconds, "still": machine.guess_seconds(self.machine, self.sized(still))})
-        w, h = graph.frame_size(job["shape"], job["quality"])  # 整個模型放得進記憶體時，節點會照之前出過的片按比例估
-        params = {"model": MODEL, "speed_mode": "Exact", "width": w, "height": h, "seconds": job["seconds"], "fps": job["fps"], "steps": job["steps"], "batch": job["variants"]}
-        try:
-            async with self.http.get(f"{COMFY}/magi2/estimate", params=params) as r:
-                seconds = (await r.json()).get("seconds")
-            return web.json_response({**out, "seconds": seconds and seconds + machine.AROUND_STEPS})
-        except (aiohttp.ClientError, ValueError):  # 引擎重開的時候估不出來，限制還是要回
-            return web.json_response(out)
+        out["seconds"] = machine.guess_seconds(self.machine, self.sized(job))
+        if not self.machine["fits"]:  # 網頁拿它提醒「只出一格也省不了多少」，那是每一步都要重讀硬碟的機器才有的事
+            out["still"] = machine.guess_seconds(self.machine, self.sized(still))
+        return web.json_response(out)
 
     async def get_film(self, request: web.Request) -> web.Response:
         if not self.film:

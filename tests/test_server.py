@@ -276,3 +276,14 @@ def test_order_is_checked_before_it_is_queued(studio):
         assert len(studio.queue) == 1
 
     on(studio, test)
+
+
+# ---------- 預估時間 ----------
+@pytest.mark.parametrize("m", [BIG, STANDARD], ids=["大記憶體", "標準"])
+def test_estimate_does_not_need_the_engine(home, m):
+    async def test(page):  # 這裡沒有 ComfyUI
+        got = await (await page.post("/api/estimate", json={**ORDER, "seconds": 15})).json()
+        assert got["no"] is None and 400 < got["seconds"] < 2000
+        assert ("still" in got) != m["fits"]
+
+    on(open_studio(m), test)

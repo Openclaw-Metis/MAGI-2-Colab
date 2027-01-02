@@ -34,3 +34,11 @@ def test_enlarging_needs_room_that_grows_with_the_clip():
     assert machine.enlarge_need(long) > 30  # 以前固定留 30 GB，長片不夠
     assert machine.no_room_to_enlarge(STANDARD, short) is None
     assert "GB" in machine.no_room_to_enlarge({**STANDARD, "ram_gb": 40.0}, long)
+
+
+@pytest.mark.parametrize("took, change", [
+    (205, {"still": True}), (300, {"still": True, "quality": "standard", "variants": 4}), (420, {}), (509, {"seconds": 15.0, "refs": [IMAGE]}), (555, {"seconds": 15.0}),
+    (900, {"seconds": 30.0}), (840, {"seconds": 15.0, "variants": 2}), (1380, {"seconds": 15.0, "variants": 2, "steps": 16}), (600, {"quality": "fine"}),
+    (660, {"quality": "standard", "fps": 25}), (720, {"quality": "standard", "seconds": 12.0}), (900, {"quality": "standard", "seconds": 15.0})])
+def test_guessed_time_is_close_to_what_the_big_a100_took(took, change):
+    assert machine.guess_seconds(BIG, {**JOB, "steps": 8, **change}) == pytest.approx(took, rel=0.2)

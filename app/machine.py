@@ -140,16 +140,16 @@ def budget(m: dict, job: dict) -> dict:
     return {"ram_gb": ram, "vram_preset": "Manual", "vram_cache_gb": vram, "experts_per_batch": 128 if m["vram_gb"] >= 28 else 64, "token_chunk": 1024}
 
 
-def guess_seconds(m: dict, job: dict) -> float | None:
-    """整支片大約要多久。模型放不進記憶體時，時間幾乎都花在每一步重讀硬碟，和片長、尺寸、版數的關係很小；放得進的機器還沒量過，回傳 None。"""
+def guess_seconds(m: dict, job: dict) -> float:
+    """整支片大約要多久。模型放不進記憶體時，時間幾乎都花在每一步重讀硬碟，和片長、尺寸、版數的關係很小。"""
+    size = tokens_of(job) * job["variants"]
     if m["fits"]:
-        return None
+        # 大記憶體的 A100 上十二組實測，誤差都在兩成以內；G4 還沒量過，先用同一組數字。
+        # 節點自己也會估，但它拿最近的一支按大小等比放大，不管每一步固定要花的時間：只出過一張靜態圖時，15 秒試片會估成兩小時
+        return 110 + 2.3 * size + job["steps"] * (13.5 + 0.62 * size)
     ram, vram = room(m, job)
-    step = max(0.0, 137 - ram - vram) / DISK_GB_S + 0.25 * tokens_of(job) * job["variants"]
+    step = max(0.0, 137 - ram - vram) / DISK_GB_S + 0.25 * size
     return 70 + vram / DISK_GB_S + job["steps"] * step + (20 if job["still"] else 35) + 12 * job["variants"]
-
-
-AROUND_STEPS = 75  # 節點只估取樣要多久。讀提示詞、解碼和存檔另外算，這是大記憶體 A100 上五支 15 秒試片的平均
 
 
 def enlarge_need(take: dict) -> float:
