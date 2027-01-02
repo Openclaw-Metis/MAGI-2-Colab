@@ -110,6 +110,12 @@ def longest_clip(m: dict) -> int:
     return 30 if not over(m, {**job, "seconds": 30}) else 15
 
 
+def longest(m: dict, quality: str, variants: int) -> float | None:
+    """橫式、每秒 12.5 格、沒有參考素材時最長能出幾秒，以半秒為一格。README 的上限表由這裡產生。"""
+    job = {"shape": "wide", "quality": quality, "still": False, "fps": 12.5, "refs": [], "variants": variants}
+    return next((half / 2 for half in range(longest_clip(m) * 2, 1, -1) if not over(m, {**job, "seconds": half / 2})), None)
+
+
 def room(m: dict, job: dict) -> tuple[float, float]:
     """(記憶體放多少權重, 顯示記憶體算完一步還能放多少權重)，單位 GB。"""
     tokens, clips = tokens_of(job), job["variants"]
@@ -141,6 +147,22 @@ def guess_seconds(m: dict, job: dict) -> float | None:
     ram, vram = room(m, job)
     step = max(0.0, 137 - ram - vram) / DISK_GB_S + 0.25 * tokens_of(job) * job["variants"]
     return 70 + vram / DISK_GB_S + job["steps"] * step + (20 if job["still"] else 35) + 12 * job["variants"]
+
+
+AROUND_STEPS = 75  # 節點只估取樣要多久。讀提示詞、解碼和存檔另外算，這是大記憶體 A100 上五支 15 秒試片的平均
+
+
+def enlarge_need(take: dict) -> float:
+    """放大一支片要用多少記憶體，單位 GB。放大模型和取樣約 11 GB，放大後的畫面在解碼、修色、收尾時最多同時有三份。
+    896×512、5 秒算出來是 20 GB，和實測相符。"""
+    w, h = graph.frame_size(take["shape"], take["quality"])
+    clip = take["seconds"] * take["fps"] * 2 * w * h * 2.125**2 * 3 * 4 / 2**30  # 長寬各約 2.1 倍、格數加倍，每個顏色 4 bytes
+    return 11 + 3 * clip
+
+
+def no_room_to_enlarge(m: dict, take: dict) -> str | None:
+    need, have = enlarge_need(take), m["ram_gb"] - 18  # 影片模型會先讓位，其他程序照出片時一樣留 18 GB
+    return f"放大這支要約 {need:.0f} GB 記憶體，這台最多騰得出 {have:.0f} GB" if need > have else None
 
 
 FIRST_JOB = {"shape": "wide", "quality": "draft", "still": False, "seconds": 5.0, "fps": 12.5, "refs": [], "variants": 1}  # 預先讀取時假設的第一支

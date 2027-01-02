@@ -1,6 +1,7 @@
 """組出提示詞助手的對話。規則本文讀自 SandAI-org/magi-skills，這裡只補上聲畫台需要的輸出格式。"""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 DIVIDER = "===備註==="
@@ -15,7 +16,7 @@ FORMAT = f"""你是 MAGI-2 的提示詞助手，在一個影片工作台裡工�
 4. 【聲音】裡，一個聲音事件一行，格式固定為「0.0–5.0 秒 環境｜雨打在鐵皮屋簷上，持續、偏低」。種類只能是：環境、音效、對白、音樂。對白要寫出說話的人和引號裡的原句。沒有的種類不要列成「無」；要求安靜或無音樂時，在事件後面另起一行寫「無音樂」這類短句。
 5. 使用者給的對白、歌詞、畫面文字原句照抄，不改寫、不翻譯、不增加。
 6. 長度要配得上成片秒數：5 秒以內通常一到兩段，每段一個主要動作、一個主要運鏡。對白以每秒約四個中文字估算，說不完就縮短動作，不要改原句。
-7. 片長超過 8 秒，或人物有轉身、走動、起身這類大動作時，【畫面過程】每一段提到人物，都用同一句簡短的外觀描述稱呼他（例如「戴金色圓眼鏡、齊瀏海短髮的女子」），不要只寫「她」或「他」。這樣人物在中段比較不會走樣。
+7. 片長超過 8 秒，或人物有轉身、走動、起身這類大動作時，【畫面過程】每一段提到人物，都用同一句簡短的外觀描述稱呼他，不要只寫「她」或「他」。這句描述由髮型、服裝顏色這類一眼認得出的特徵組成，只能取自使用者的想法、素材，或你在【主體與空間】寫下的設定。這樣人物在中段比較不會走樣。
 8. 提示詞寫完後，另起一行輸出 {DIVIDER}，再用最多三行、每行一句，說明你補了哪些假設、還缺什麼，以及素材之間或素材和想法有衝突時你怎麼取捨。沒有就寫「無」。備註不會送進模型。
 """
 
@@ -43,6 +44,8 @@ def _context(data: dict) -> str:
             lines.append(f"{name}內容：" + data[key].replace("\n", "；"))
     for ref in data.get("references", []):
         lines.append(f"參考素材 {ref['tag']}：用途是{ref.get('role') or '未指定'}。{ref.get('note') or ''}")
+        if ref.get("use"):
+            lines.append(f"  只用這段素材的前 {ref['use']:g} 秒。後面的內容模型看不到，不要寫")
         if ref.get("seen"):
             lines.append("  素材內容：" + ref["seen"].replace("\n", "；"))
         if ref.get("sound"):
@@ -54,6 +57,16 @@ def _context(data: dict) -> str:
     else:
         lines.append("沒有參考素材，不要寫任何 @ 標籤")
     return "\n".join(lines)
+
+
+QUOTED = re.compile(r"「([^「」]+)」|『([^『』]+)』|“([^“”]+)”|\"([^\"\n]+)\"")
+
+
+def dropped_quotes(source: str, written: str) -> list[str]:
+    """引號裡的台詞和畫面文字規定要照抄，助手偶爾會整句漏掉。標點和空白不算差別。"""
+    bare = lambda s: re.sub(r"[\W_]+", "", s).lower()  # noqa: E731
+    quotes = dict.fromkeys(next(filter(None, q)) for q in QUOTED.findall(source))
+    return [q for q in quotes if bare(q) and bare(q) not in bare(written)]
 
 
 ROLES = {"image": ["人物外觀", "場景", "物品", "畫風"], "video": ["動作", "運鏡", "人物外觀", "場景"]}

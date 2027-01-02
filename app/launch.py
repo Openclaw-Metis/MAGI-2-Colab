@@ -100,14 +100,13 @@ def reload_model() -> None:
 
 def order_preload(model: str) -> str | None:
     """請 ComfyUI 開始讀模型，回傳工作編號。不支援的版本或記憶體太小的機器回傳 None。"""
-    os.environ["MAGI2_MODEL"] = model  # graph 在第一次匯入時讀它
     import graph
     import machine
 
     here = machine.read()
     if not model.startswith("entropack") or not here["keep"]:
         return None
-    return ask("8188/api/prompt", {"prompt": graph.preload(here["compute"], machine.budget(here, machine.FIRST_JOB))})["prompt_id"]
+    return ask("8188/api/prompt", {"prompt": graph.preload(model, here["compute"], machine.budget(here, machine.FIRST_JOB))})["prompt_id"]
 
 
 def free_ram() -> float:
